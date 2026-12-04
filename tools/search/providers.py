@@ -6,7 +6,7 @@ with Weaver's settings and sync `requests` calls so it can be used inside LangCh
 
 Why this exists:
 - Directly opening Google/Bing/DuckDuckGo in Playwright often triggers anti-bot challenges.
-- API search providers (Serper/SerpAPI/Bing/Exa/Firecrawl/Google CSE) are far more stable.
+- API search providers (Serper/SerpAPI/Bing/Exa/Keenable/Firecrawl/Google CSE) are far more stable.
 """
 
 from __future__ import annotations
@@ -331,6 +331,49 @@ def exa_search(
             )
 
     return results[: int(max_results or 10)]
+
+
+def keenable_search(query: str, max_results: int = 10) -> List[Dict[str, Any]]:
+    """Keenable web search. Works without a key (keyless, rate-limited per IP)."""
+    api_key = (getattr(settings, "keenable_api_key", "") or "").strip()
+    limit = max(1, min(int(max_results or 10), 20))
+
+    if api_key:
+        url = "https://api.keenable.ai/v1/search"
+        headers = {"X-API-Key": api_key, "Content-Type": "application/json"}
+    else:
+        url = "https://api.keenable.ai/v1/search/public"
+        headers = {"X-Keenable-Title": "Weaver", "Content-Type": "application/json"}
+
+    resp = requests.post(
+        url,
+        json={"query": query, "max_results": limit},
+        headers=headers,
+        timeout=DEFAULT_TIMEOUT_S,
+    )
+    if resp.status_code != 200:
+        msg = _sanitize_error_message(resp.text)
+        raise RuntimeError(f"Keenable API error ({resp.status_code}): {msg}")
+
+    data = _safe_json(resp) or {}
+    results: List[Dict[str, Any]] = []
+
+    items = data.get("results") or []
+    if isinstance(items, list):
+        for idx, item in enumerate(items, 1):
+            if not isinstance(item, dict):
+                continue
+            results.append(
+                {
+                    "title": item.get("title", "") or "",
+                    "snippet": (item.get("snippet") or item.get("description") or "")[:500],
+                    "url": item.get("url", "") or "",
+                    "source": "keenable",
+                    "position": idx,
+                }
+            )
+
+    return results[:limit]
 
 
 def firecrawl_search(query: str, max_results: int = 10) -> List[Dict[str, Any]]:
