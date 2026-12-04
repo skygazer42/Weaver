@@ -22,6 +22,7 @@ from tools.search.providers import (
     exa_search,
     firecrawl_search,
     google_cse_search,
+    keenable_search,
     serpapi_search,
     serper_search,
 )
@@ -45,6 +46,7 @@ _ENGINE_HANDLERS = {
     ),
     "exa": lambda query, max_results: exa_search(query=query, max_results=max_results),
     "firecrawl": lambda query, max_results: firecrawl_search(query=query, max_results=max_results),
+    "keenable": lambda query, max_results: keenable_search(query=query, max_results=max_results),
 }
 
 # Friendly aliases (align with Shannon/OpenManus naming)
