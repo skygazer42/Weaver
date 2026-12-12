@@ -1,6 +1,8 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useWorkspaceCopy } from './copy'
+
+import { memo, useEffect, useState } from 'react'
 import { Download } from 'lucide-react'
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -10,12 +12,16 @@ import { workspaceRequest } from '@/lib/workspace'
 
 type ArtifactState = { error: string } | { report: string; reportUrl: string; chartUrl: string }
 
-export function WorkspaceMarkdown({ content }: { content: string }) {
+export const WorkspaceMarkdown = memo(function WorkspaceMarkdown({ content }: { content: string }) {
   return (
-    <div className="prose min-w-0 rounded-lg border border-border/80 bg-card p-5 text-left sm:p-6">
+    <div className="prose min-w-0 border-t border-border pt-5 text-left">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
-        components={{ table: ({ children }) => <table className="whitespace-nowrap">{children}</table> }}
+        components={{ table: ({ children }) => (
+          <div className="my-4 overflow-x-auto rounded-md border border-border">
+            <table className="my-0 table w-full whitespace-nowrap rounded-none border-0">{children}</table>
+          </div>
+        ) }}
         disallowedElements={['img']}
         urlTransform={(url) => url.startsWith('/api/workspaces/') ? getArtifactDownloadUrl(url) ?? '' : defaultUrlTransform(url)}
       >
@@ -23,9 +29,10 @@ export function WorkspaceMarkdown({ content }: { content: string }) {
       </ReactMarkdown>
     </div>
   )
-}
+})
 
 export function WorkspaceArtifacts({ url }: { url: string }) {
+  const copy = useWorkspaceCopy()
   const [artifacts, setArtifacts] = useState<ArtifactState | null>(null)
   const [attempt, setAttempt] = useState(0)
 
@@ -48,7 +55,7 @@ export function WorkspaceArtifacts({ url }: { url: string }) {
         setArtifacts({ report, reportUrl, chartUrl })
       } catch (cause) {
         if (!controller.signal.aborted) {
-          setArtifacts({ error: cause instanceof Error ? cause.message : 'Could not load the artifacts.' })
+          setArtifacts({ error: cause instanceof Error ? cause.message : copy.artifactError })
         }
       }
     }
@@ -58,9 +65,9 @@ export function WorkspaceArtifacts({ url }: { url: string }) {
       controller.abort()
       objectUrls.forEach((objectUrl) => URL.revokeObjectURL(objectUrl))
     }
-  }, [url, attempt])
+  }, [url, attempt, copy.artifactError])
 
-  if (!artifacts) return <p role="status" className="text-sm text-muted-foreground">Loading report and chart…</p>
+  if (!artifacts) return <p role="status" className="text-sm text-muted-foreground">{copy.artifactLoading}</p>
   if ('error' in artifacts) {
     return (
       <div className="space-y-3 rounded-lg border border-destructive-border bg-destructive-surface p-4">
@@ -68,7 +75,7 @@ export function WorkspaceArtifacts({ url }: { url: string }) {
         <Button type="button" variant="outline" size="sm" onClick={() => {
           setArtifacts(null)
           setAttempt((current) => current + 1)
-        }}>Retry loading artifacts</Button>
+        }}>{copy.artifactRetry}</Button>
       </div>
     )
   }
@@ -77,20 +84,20 @@ export function WorkspaceArtifacts({ url }: { url: string }) {
     <div className="space-y-6">
       <section aria-labelledby="workspace-chart-heading" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 pb-3">
-          <h3 id="workspace-chart-heading" className="text-sm font-semibold tracking-tight">Chart</h3>
+          <h3 id="workspace-chart-heading" className="text-sm font-semibold tracking-tight">{copy.chart}</h3>
           <Button variant="outline" size="sm" asChild>
-            <a href={artifacts.chartUrl} download="chart.svg" className="gap-2"><Download className="h-4 w-4" aria-hidden="true" />Download chart</a>
+            <a href={artifacts.chartUrl} download="chart.svg" className="gap-2"><Download className="h-4 w-4" aria-hidden="true" />{copy.downloadChart}</a>
           </Button>
         </div>
         <div className="rounded-lg border border-border/80 bg-white p-3 shadow-xs">
-          <img src={artifacts.chartUrl} alt="Chart generated from the CSV" className="h-auto w-full" />
+          <img src={artifacts.chartUrl} alt={copy.chartAlt} className="h-auto w-full" />
         </div>
       </section>
       <section aria-labelledby="workspace-report-heading" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 pb-3">
-          <h3 id="workspace-report-heading" className="text-sm font-semibold tracking-tight">Report</h3>
+          <h3 id="workspace-report-heading" className="text-sm font-semibold tracking-tight">{copy.report}</h3>
           <Button variant="outline" size="sm" asChild>
-            <a href={artifacts.reportUrl} download="report.md" className="gap-2"><Download className="h-4 w-4" aria-hidden="true" />Download Markdown</a>
+            <a href={artifacts.reportUrl} download="report.md" className="gap-2"><Download className="h-4 w-4" aria-hidden="true" />{copy.downloadMarkdown}</a>
           </Button>
         </div>
         <WorkspaceMarkdown content={artifacts.report} />

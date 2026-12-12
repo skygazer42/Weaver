@@ -1,5 +1,7 @@
 'use client'
 
+import { useWorkspaceCopy } from './copy'
+
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react'
 import { useChat } from '@ai-sdk/react'
 import { FileSpreadsheet, Loader2, Play } from 'lucide-react'
@@ -18,14 +20,6 @@ import {
 } from '@/lib/workspace'
 import { WorkspaceArtifacts } from './workspace-artifacts'
 
-const stepLabels: Record<WorkspaceRun['step'], string> = {
-  queued: 'Queued',
-  sandbox: 'Analyzing CSV in sandbox',
-  report: 'Writing report',
-  completed: 'Completed',
-  failed: 'Failed',
-}
-
 const selectClass = 'h-9 w-full rounded-md border border-input bg-card px-3 text-sm shadow-xs focus-visible:outline-none focus-visible:border-primary/60 focus-visible:ring-2 focus-visible:ring-ring/25 disabled:opacity-50'
 
 const statusVariants: Record<WorkspaceRun['status'], BadgeProps['variant']> = {
@@ -40,6 +34,9 @@ function isPending(run: WorkspaceRun) {
 }
 
 function RunStatus({ run }: { run: WorkspaceRun }) {
+  const copy = useWorkspaceCopy()
+  const { t } = useI18n()
+  const stepLabels = { queued: t('runStatusQueued'), sandbox: copy.sandbox, report: copy.writing, completed: t('runStatusCompleted'), failed: t('runStatusFailed') }
   return (
     <Badge variant={statusVariants[run.status]} className="w-fit max-w-full">
       {stepLabels[run.step]}
@@ -53,6 +50,7 @@ export function WorkspacePanel({ initialWorkspace, files, setFiles }: {
   setFiles: Dispatch<SetStateAction<WorkspaceFile[]>>
 }) {
   const { language, t } = useI18n()
+  const copy = useWorkspaceCopy()
   const { models, isLoading: loadingModels } = usePublicModels()
   const dateFormat = useMemo(() => new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'medium' }), [language])
   const [runs, setRuns] = useState(() => mergeWorkspaceRuns([], initialWorkspace.runs))
@@ -108,9 +106,9 @@ export function WorkspacePanel({ initialWorkspace, files, setFiles }: {
       })
       setRefreshError(null)
     } catch (cause) {
-      if (!signal?.aborted) setRefreshError(cause instanceof Error ? cause.message : 'Could not refresh runs.')
+      if (!signal?.aborted) setRefreshError(cause instanceof Error ? cause.message : copy.refreshError)
     }
-  }, [setFiles, workspaceUrl])
+  }, [setFiles, workspaceUrl, copy.refreshError])
 
   useEffect(() => {
     if (!pendingRuns || submitting) return
@@ -164,7 +162,7 @@ export function WorkspacePanel({ initialWorkspace, files, setFiles }: {
       })
       if (!receivedRun.current) await refreshRuns()
     } catch (cause) {
-      setSubmissionError(cause instanceof Error ? cause.message : 'Could not start the analysis.')
+      setSubmissionError(cause instanceof Error ? cause.message : copy.startError)
     } finally {
       setPhase(null)
     }
@@ -176,28 +174,28 @@ export function WorkspacePanel({ initialWorkspace, files, setFiles }: {
         <div className="min-w-0 space-y-4">
           <Card>
             <CardHeader className="mb-4 rounded-t-lg border-b border-border/70 bg-surface-subtle/40 px-5 py-3.5">
-              <h2 className="text-sm font-semibold tracking-tight">New analysis</h2>
+              <h2 className="text-sm font-semibold tracking-tight">{copy.analysis}</h2>
             </CardHeader>
             <CardContent className="px-5 pb-5">
               <form onSubmit={runAnalysis} className="space-y-4">
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <Label htmlFor="workspace-upload">Upload CSV</Label>
-                    {upload && <Button type="button" variant="ghost" size="sm" onClick={clearUpload} disabled={submitting}>Clear file</Button>}
+                    <Label htmlFor="workspace-upload">{copy.uploadCsv}</Label>
+                    {upload && <Button type="button" variant="ghost" size="sm" onClick={clearUpload} disabled={submitting}>{copy.clearFile}</Button>}
                   </div>
                   <Input ref={fileInput} id="workspace-upload" type="file" accept=".csv,text/csv" aria-describedby="workspace-upload-limit" disabled={submitting} onChange={(event) => setUpload(event.target.files?.[0] ?? null)}
                     className="h-auto min-h-9 py-1.5 file:mr-3 file:rounded file:border-0 file:bg-surface-subtle file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-foreground" />
-                  <p id="workspace-upload-limit" className="text-xs text-muted-foreground">Up to 5 MiB</p>
+                  <p id="workspace-upload-limit" className="text-xs text-muted-foreground">{copy.maxSize}</p>
                 </div>
 
                 {csvFiles.length > 0 && (
                   <div className="space-y-2">
-                    <Label htmlFor="workspace-saved-file">Saved CSV</Label>
+                    <Label htmlFor="workspace-saved-file">{copy.savedCsv}</Label>
                     <select id="workspace-saved-file" value={upload ? '' : fileId} disabled={submitting} className={selectClass} onChange={(event) => {
                       setSavedFileId(event.target.value)
                       clearUpload()
                     }}>
-                      {upload && <option value="" disabled>Using new upload</option>}
+                      {upload && <option value="" disabled>{copy.newUpload}</option>}
                       {csvFiles.map((file) => <option key={file.id} value={file.id}>{file.name}</option>)}
                     </select>
                   </div>
@@ -207,20 +205,20 @@ export function WorkspacePanel({ initialWorkspace, files, setFiles }: {
                   <Label htmlFor="workspace-model">{t('model')}</Label>
                   <select id="workspace-model" value={model} onChange={(event) => setChosenModel(event.target.value)} disabled={loadingModels || submitting || modelOptions.length === 0} className={selectClass}>
                     {modelOptions.length > 0 ? modelOptions.map((item) => <option key={item} value={item}>{item}</option>) : (
-                      <option value="">{loadingModels ? t('loading') : 'Server default'}</option>
+                      <option value="">{loadingModels ? t('loading') : copy.serverDefault}</option>
                     )}
                   </select>
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="workspace-prompt">Analysis focus <span className="font-normal text-muted-foreground">(optional)</span></Label>
-                  <Textarea id="workspace-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} disabled={submitting} placeholder="For example, compare revenue by region." />
+                  <Label htmlFor="workspace-prompt">{copy.focus} <span className="font-normal text-muted-foreground">{copy.optional}</span></Label>
+                  <Textarea id="workspace-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} disabled={submitting} placeholder={copy.focusHint} />
                 </div>
 
                 {submissionError && <p role="alert" className="break-words rounded-lg border border-destructive-border bg-destructive-surface p-3 text-sm text-destructive">{submissionError}</p>}
                 <Button type="submit" disabled={submitting || loadingModels || (!upload && !fileId)} className="w-full gap-2">
                   {submitting ? <Loader2 className="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" /> : <Play className="h-4 w-4" aria-hidden="true" />}
-                  {phase === 'uploading' ? 'Uploading CSV…' : phase === 'running' ? 'Running analysis…' : 'Run analysis'}
+                  {phase === 'uploading' ? copy.uploadingCsv : phase === 'running' ? copy.running : copy.runAnalysis}
                 </Button>
               </form>
             </CardContent>
@@ -228,8 +226,8 @@ export function WorkspacePanel({ initialWorkspace, files, setFiles }: {
 
           <Card>
             <CardHeader className="mb-4 flex-row items-center justify-between gap-2 space-y-0 rounded-t-lg border-b border-border/70 bg-surface-subtle/40 px-5 py-3">
-              <h2 className="text-sm font-semibold tracking-tight">Run history</h2>
-              <Button type="button" variant="ghost" size="sm" disabled={refreshing} onClick={() => void refreshHistory()}>{refreshing ? 'Refreshing…' : 'Refresh'}</Button>
+              <h2 className="text-sm font-semibold tracking-tight">{copy.runHistory}</h2>
+              <Button type="button" variant="ghost" size="sm" disabled={refreshing} onClick={() => void refreshHistory()}>{refreshing ? copy.refreshing : copy.refresh}</Button>
             </CardHeader>
             <CardContent className="space-y-3 px-5 pb-5">
               {refreshError && <p role="status" className="break-words rounded-lg border border-destructive-border bg-destructive-surface p-3 text-sm text-destructive">{refreshError}</p>}
@@ -248,14 +246,14 @@ export function WorkspacePanel({ initialWorkspace, files, setFiles }: {
                     </li>
                   ))}
                 </ul>
-              ) : <p className="rounded-lg border border-dashed border-border/80 bg-surface-subtle/60 p-4 text-left text-sm text-muted-foreground">No runs yet.</p>}
+              ) : <p className="rounded-lg border border-dashed border-border/80 bg-surface-subtle/60 p-4 text-left text-sm text-muted-foreground">{copy.noRuns}</p>}
             </CardContent>
           </Card>
         </div>
 
         <Card className="min-w-0">
           <CardHeader className="mb-5 rounded-t-lg border-b border-border/70 bg-surface-subtle/40 px-5 py-4 sm:px-6">
-            <h2 className="text-base font-semibold tracking-tight">Run results</h2>
+            <h2 className="text-base font-semibold tracking-tight">{copy.runResults}</h2>
             {selectedRun && <CardDescription className="break-words">{fileName(selectedRun.file_id)} · {selectedRun.model}</CardDescription>}
           </CardHeader>
           <CardContent className="px-5 pb-5 sm:px-6 sm:pb-6">
@@ -266,14 +264,14 @@ export function WorkspacePanel({ initialWorkspace, files, setFiles }: {
                   <RunStatus run={selectedRun} />
                 </div>
                 {selectedRun.prompt && <p className="break-words text-sm text-muted-foreground">{selectedRun.prompt}</p>}
-                {selectedRun.status === 'failed' && <p role="alert" className="break-words rounded-lg border border-destructive-border bg-destructive-surface p-3 text-sm text-destructive">{selectedRun.error || 'Analysis failed.'}</p>}
+                {selectedRun.status === 'failed' && <p role="alert" className="break-words rounded-lg border border-destructive-border bg-destructive-surface p-3 text-sm text-destructive">{selectedRun.error || copy.analysisError}</p>}
                 {selectedRun.status === 'completed' && <WorkspaceArtifacts key={selectedRun.id} url={`${workspaceUrl}/runs/${encodeURIComponent(selectedRun.id)}/artifacts`} />}
               </div>
             ) : (
               <div className="flex flex-col items-start gap-3 rounded-lg border border-dashed border-border/80 bg-surface-subtle/60 p-4 text-left">
                 <FileSpreadsheet className="h-6 w-6 text-muted-foreground" aria-hidden="true" />
                 <p role={submitting ? 'status' : undefined} className="text-sm text-muted-foreground">
-                  {submitting ? 'Preparing analysis…' : 'Run an analysis to see its report and chart here.'}
+                  {submitting ? copy.preparing : copy.emptyAnalysis}
                 </p>
               </div>
             )}

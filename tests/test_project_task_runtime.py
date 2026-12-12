@@ -124,6 +124,11 @@ def test_project_task_replay_revision_and_ownership(monkeypatch, tmp_path):
             assert (await client.get(other_path + f"/tasks/{task_id}/events")).status_code == 404
             assert (await client.get(f"/api/chat/sse/{task_id}")).status_code == 404
             [artifact] = (await client.get(path + "/deliverables")).json()
+            detail = f"/deliverables/{artifact['id']}"
+            assert (await client.get(path + detail)).json() == artifact
+            assert (await client.get(other_path + detail)).status_code == 404
+            assert (await client.get(path + detail, headers=outsider)).status_code == 404
+            assert (await client.get(path + f"/deliverables/{uuid4().hex}")).status_code == 404
             download = path + f"/deliverables/{artifact['id']}/download"
             assert "Include totals" in (await client.get(download)).text
             assert (await client.get(download, headers=outsider)).status_code == 404
@@ -145,6 +150,8 @@ def test_project_task_replay_revision_and_ownership(monkeypatch, tmp_path):
             assert "Project specification" in calls[-1]
             revised, original = (await client.get(path + "/deliverables")).json()
             assert revised["based_on"] == original["id"] == artifact["id"]
+            assert (await client.get(path + f"/deliverables/{revised['id']}")).json() == revised
+            assert (await client.get(path + detail)).json() == original
 
             schedule_id = uuid4().hex
             schedule_data = {

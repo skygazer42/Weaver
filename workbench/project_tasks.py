@@ -454,12 +454,15 @@ async def list_project_deliverables(workspace_id: UUID4, request: Request):
     return await streams.journal.project_deliverables(_request_owner(request), workspace_id.hex)
 
 
+@router.get("/deliverables/{artifact_id}", response_model=ProjectDeliverable)
+async def get_project_deliverable(workspace_id: UUID4, artifact_id: UUID4, request: Request):
+    streams = await _streams(workspace_id, request)
+    return await _deliverable(streams, _request_owner(request), workspace_id.hex, artifact_id.hex)
+
+
 @router.get("/deliverables/{artifact_id}/download", response_class=Response)
 async def download_project_deliverable(workspace_id: UUID4, artifact_id: UUID4, request: Request):
-    streams = await _streams(workspace_id, request)
-    artifact = await _deliverable(
-        streams, _request_owner(request), workspace_id.hex, artifact_id.hex
-    )
+    artifact = await get_project_deliverable(workspace_id, artifact_id, request)
     return Response(
         artifact["content"],
         media_type="text/markdown",

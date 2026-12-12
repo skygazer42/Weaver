@@ -5,15 +5,18 @@ import Link from 'next/link'
 import dynamic from 'next/dynamic'
 import Image from 'next/image'
 import logo from '@/public/logo.png'
-import { ArrowLeft, FileSpreadsheet, FolderOpen, Plus, Sun, Moon, Loader2 } from 'lucide-react'
+import { ArrowLeft, Check, ChevronsUpDown, Copy, FileSpreadsheet, FolderOpen, Plus, Sun, Moon, Loader2 } from 'lucide-react'
+import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
 import { getWorkspaceUrl, workspaceRequest, type Workspace } from '@/lib/workspace'
 import { ProjectWorkspace } from './project-workspace'
 import { useTheme } from '@/components/theme-provider'
 import { useI18n } from '@/lib/i18n/i18n-context'
+import { useWorkspaceCopy } from './copy'
 
 function LoadingPanel() {
   const { t } = useI18n()
@@ -50,6 +53,9 @@ function WorkspaceContent({ workspace, view }: { workspace: Workspace; view: Wor
 export default function WorkspacePage() {
   const { setTheme } = useTheme()
   const { t } = useI18n()
+  const copy = useWorkspaceCopy()
+  const [switching, setSwitching] = useState(false)
+  const [copied, setCopied] = useState(false)
   const [workspace, setWorkspace] = useState<Workspace | null>(null)
   const [view, setView] = useState<WorkspaceView>('project')
   const [openedCount, setOpenedCount] = useState(0)
@@ -92,6 +98,8 @@ export default function WorkspacePage() {
         window.history.replaceState(null, '', currentUrl)
       }
       setWorkspace(next)
+      setSwitching(false)
+      setCopied(false)
       setOpenedCount((count) => count + 1)
       setOpenId('')
     } catch (cause) {
@@ -108,6 +116,18 @@ export default function WorkspacePage() {
   }
 
   const busy = loading || request !== null
+  const openForm = (
+    <form onSubmit={openWorkspace} className="min-w-0 space-y-2">
+      <Label htmlFor="workspace-id">{t('openByWorkspaceId')}</Label>
+      <div className="flex min-w-0 gap-2">
+        <Input id="workspace-id" value={openId} onChange={(event) => setOpenId(event.target.value)} disabled={busy}
+          className="h-10 min-w-0 bg-card font-mono text-base sm:text-sm" />
+        <Button type="submit" variant="outline" className="h-10" disabled={busy || !openId.trim()}>
+          {request === 'open' ? t('opening') : t('open')}
+        </Button>
+      </div>
+    </form>
+  )
 
   return (
     <main className="min-h-dvh bg-surface-subtle/50">
@@ -119,7 +139,10 @@ export default function WorkspacePage() {
               <span className="sr-only text-base font-semibold tracking-tight sm:not-sr-only">Weaver</span>
             </div>
             <Button variant="ghost" size="sm" asChild>
-              <Link href="/" className="gap-1.5"><ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />{t('backToChat')}</Link>
+              <Link href="/" aria-label={t('backToChat')} title={t('backToChat')} className="gap-1.5">
+                <ArrowLeft className="size-4" aria-hidden="true" />
+                <span className="hidden min-[380px]:inline">{t('backToChat')}</span>
+              </Link>
             </Button>
           </div>
           <div className="flex shrink-0 items-center gap-1 sm:gap-2">
@@ -127,59 +150,78 @@ export default function WorkspacePage() {
               <Sun className="h-4 w-4 dark:hidden" />
               <Moon className="hidden h-4 w-4 dark:block" />
             </Button>
-            {workspace && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void loadWorkspace()} className="gap-2">
-              <Plus className="h-4 w-4" aria-hidden="true" />{request === 'create' ? t('creating') : t('newWorkspace')}
+            {workspace && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void loadWorkspace()}
+              aria-label={request === 'create' ? t('creating') : t('newWorkspace')} title={t('newWorkspace')} className="gap-2">
+              <Plus className="size-4" aria-hidden="true" />
+              <span className="hidden sm:inline">{request === 'create' ? t('creating') : t('newWorkspace')}</span>
             </Button>}
           </div>
         </div>
       </header>
 
-      <div className={cn('mx-auto w-full px-4 py-5 sm:px-6 sm:py-6 lg:px-8', workspace ? 'max-w-[1440px]' : 'max-w-3xl sm:pt-16')}>
-        <div className={cn('mb-4 flex flex-col justify-between gap-4', workspace && 'lg:flex-row lg:items-center')}>
-          {view === 'project' ? (
+      <div className={cn('mx-auto w-full px-4 py-4 sm:px-6 lg:px-8', workspace ? 'max-w-[1536px]' : 'max-w-2xl sm:pt-16')}>
+        {!workspace && !loading && (
+          <div className="space-y-5">
             <div className="flex items-center gap-2.5">
               <FolderOpen className="h-5 w-5 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">{t('projectWorkspace')}</h1>
+              <h1 className="text-xl font-semibold sm:text-2xl">{t('projectWorkspace')}</h1>
             </div>
-          ) : (
-            <div>
-              <div className="flex items-center gap-2.5">
-                <FileSpreadsheet className="h-5 w-5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">{t('csvAgentWorkbench')}</h1>
-              </div>
-              <p className="mt-1 text-sm text-muted-foreground">{t('csvWorkbenchSubtitle')}</p>
-            </div>
-          )}
-          {!workspace && !loading && (
-            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border py-4">
-              <h2 className="text-base font-medium">{t('startWorkspace')}</h2>
+            <div className="border-b border-border pb-5">
               <Button type="button" disabled={busy} className="h-10 w-full gap-2 sm:w-auto" onClick={() => void loadWorkspace()}>
                 <Plus className="size-4" aria-hidden="true" />{request === 'create' ? t('creating') : t('createWorkspace')}
               </Button>
             </div>
-          )}
-          <div className="w-full min-w-0 lg:w-auto">
-            <form onSubmit={openWorkspace} className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
-              <Label htmlFor="workspace-id" className="shrink-0 text-sm">{t('openByWorkspaceId')}</Label>
-              <div className="flex min-w-0 flex-1 gap-2">
-                <Input id="workspace-id" value={openId} onChange={(event) => setOpenId(event.target.value)} disabled={busy} className={cn('h-9 min-w-0 bg-card font-mono text-base sm:text-sm', workspace && 'sm:w-48')} />
-                <Button type="submit" size="sm" variant="outline" className="h-9" disabled={busy || !openId.trim()}>{request === 'open' ? t('opening') : t('open')}</Button>
-              </div>
-            </form>
+            {openForm}
           </div>
-        </div>
+        )}
 
-        {error && <p role="alert" className="mb-4 break-words rounded-lg border border-destructive-border bg-destructive-surface p-3 text-sm text-destructive">{error}</p>}
+        {error && !switching && <p role="alert" className="my-4 break-words rounded-lg border border-destructive-border bg-destructive-surface p-3 text-sm text-destructive">{error}</p>}
         {workspace ? (
           <>
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-              <div role="group" aria-label={t('workspace')} className="inline-flex flex-wrap gap-1 rounded-lg border border-border/70 bg-surface-subtle p-1">
-                <Button type="button" variant="ghost" size="sm" className={cn('h-8 border border-transparent', view === 'project' ? 'border-primary/25 bg-card font-semibold text-primary shadow-xs hover:bg-card hover:text-primary' : 'text-muted-foreground')} aria-pressed={view === 'project'} onClick={() => setView('project')}>{t('projectWorkflows')}</Button>
-                <Button type="button" variant="ghost" size="sm" className={cn('h-8 border border-transparent', view === 'csv' ? 'border-primary/25 bg-card font-semibold text-primary shadow-xs hover:bg-card hover:text-primary' : 'text-muted-foreground')} aria-pressed={view === 'csv'} onClick={() => setView('csv')}>{t('csvAnalysis')}</Button>
+            <h1 className="sr-only">{view === 'project' ? t('projectWorkspace') : t('csvAgentWorkbench')}</h1>
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+              <div role="group" aria-label={t('workspace')} className="inline-flex flex-wrap gap-1">
+                {([['project', FolderOpen, t('projectWorkflows')], ['csv', FileSpreadsheet, t('csvAnalysis')]] as const).map(([id, Icon, label]) => (
+                  <Button key={id} type="button" variant="ghost" size="sm"
+                    className={cn('gap-1.5 px-1.5 min-[380px]:px-2.5', view === id ? 'bg-primary/10 font-semibold text-primary hover:bg-primary/10 hover:text-primary' : 'text-muted-foreground')}
+                    aria-pressed={view === id} onClick={() => setView(id)}>
+                    <Icon className="hidden size-4 min-[380px]:block" aria-hidden="true" />{label}
+                  </Button>
+                ))}
               </div>
-              <p className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                {t('workspaceIdLabel')} <code className="break-all rounded-md border border-border/70 bg-card px-2 py-1 font-mono tabular-nums text-foreground">{workspace.id}</code>
-              </p>
+              <Popover open={switching} onOpenChange={open => {
+                setSwitching(open)
+                setCopied(false)
+                if (!open) setError(null)
+              }}>
+                <PopoverTrigger asChild>
+                  <Button variant="ghost" size="sm" aria-label={copy.switchWorkspace} title={copy.switchWorkspace} className="gap-1.5 px-2 text-muted-foreground">
+                    <ChevronsUpDown className="size-4" aria-hidden="true" /><span className="hidden sm:inline">{copy.switchWorkspace}</span>
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="end" aria-label={copy.switchWorkspace} className="w-96 max-w-[calc(100vw-2rem)] space-y-4">
+                  {openForm}
+                  {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
+                  <div className="border-t border-border pt-3 text-xs text-muted-foreground">
+                    {t('workspaceIdLabel')}
+                    <div className="flex items-center justify-between gap-2">
+                      <code className="break-all font-mono text-foreground">{workspace.id}</code>
+                      <Button type="button" size="icon" variant="ghost" className="shrink-0"
+                        aria-label={copied ? t('artifactCopied') : copy.copyId} title={copy.copyId}
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(workspace.id)
+                            setCopied(true)
+                          } catch {
+                            toast.error(copy.copyFailed)
+                          }
+                        }}>
+                        {copied ? <Check className="size-4 text-success" /> : <Copy className="size-4" />}
+                      </Button>
+                    </div>
+                  </div>
+                </PopoverContent>
+              </Popover>
             </div>
             <WorkspaceContent key={`${workspace.id}-${openedCount}`} workspace={workspace} view={view} />
           </>
