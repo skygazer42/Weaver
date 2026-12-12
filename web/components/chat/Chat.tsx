@@ -1,9 +1,9 @@
 'use client'
 
 import React, { useCallback, useRef, useEffect, useState, useSyncExternalStore } from 'react'
+import dynamic from 'next/dynamic'
 import { Virtuoso, VirtuosoHandle } from 'react-virtuoso'
 import { MessageItem } from './MessageItem'
-import { ResearchStudioPanel, ResearchStudioRail } from './ResearchStudioPanel'
 import { Sidebar } from './Sidebar'
 import { Header } from './Header'
 import { EmptyState } from './EmptyState'
@@ -16,6 +16,7 @@ import { ChatRun, Message, type RunStatus } from '@/types/chat'
 import { useI18n } from '@/lib/i18n/i18n-context'
 import { STORAGE_KEYS, DEFAULT_MODEL } from '@/lib/constants'
 import { StorageService } from '@/lib/storage-service'
+import { createChatDraft } from '@/lib/chatDraft'
 import { useChatHistory } from '@/hooks/useChatHistory'
 import { useStoredPreference } from '@/hooks/useStoredPreference'
 import { usePublicModels } from '@/hooks/usePublicModels'
@@ -23,10 +24,20 @@ import { cancelRun, useChatStream } from '@/hooks/useChatStream'
 import { filesToImageAttachments } from '@/lib/file-utils'
 import { composePromptWithResearchPlan, createStudioSelector, resolveStudioCitation, resolveStudioTab, type BrowserDockMode, type StudioTab } from '@/lib/researchStudio'
 import type { Workspace } from '@/lib/workspace'
-import { Discover } from '@/components/views/Discover'
-import { Library } from '@/components/views/Library'
-import { SettingsDialog } from '@/components/settings/SettingsDialog'
-import { FloatingBrowserViewer } from './BrowserViewer'
+
+function LoadingView() {
+  const { t } = useI18n()
+  return <div role="status" className="flex flex-1 items-center justify-center gap-2 p-3 text-sm text-muted-foreground">
+    <Loader2 aria-hidden="true" className="size-4 motion-safe:animate-spin" />{t('loading')}
+  </div>
+}
+
+const Discover = dynamic(() => import('@/components/views/Discover').then(mod => mod.Discover), { loading: LoadingView })
+const Library = dynamic(() => import('@/components/views/Library').then(mod => mod.Library), { loading: LoadingView })
+const SettingsDialog = dynamic(() => import('@/components/settings/SettingsDialog').then(mod => mod.SettingsDialog))
+const FloatingBrowserViewer = dynamic(() => import('./BrowserViewer').then(mod => mod.FloatingBrowserViewer))
+const ResearchStudioPanel = dynamic(() => import('./ResearchStudioPanel').then(mod => mod.ResearchStudioPanel), { loading: LoadingView })
+const ResearchStudioRail = dynamic(() => import('./ResearchStudioPanel').then(mod => mod.ResearchStudioRail))
 
 function useViewport(query: string) {
   const subscribe = useCallback((notify: () => void) => {
@@ -68,12 +79,11 @@ export function Chat({ project }: { project?: Pick<Workspace, 'id' | 'name'> }) 
   const [currentView, setCurrentView] = useState('dashboard') // 'dashboard' | 'discover' | 'library'
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null)
 
-  const [input, setInput] = useState('')
+  const [draft] = useState(createChatDraft)
   const [attachments, setAttachments] = useState<File[]>([])
   const [researchPlan, setResearchPlan] = useState<string[]>([])
   const [planReset, setPlanReset] = useState(0)
   
-  const scrollRef = useRef<HTMLDivElement>(null)
   const studioToggle = useRef<HTMLButtonElement>(null)
   const virtuosoRef = useRef<VirtuosoHandle>(null)
   const lastAtBottom = useRef<boolean | null>(null)
@@ -228,7 +238,7 @@ export function Chat({ project }: { project?: Pick<Workspace, 'id' | 'name'> }) 
       // Reset state
       setMessages([])
       setCurrentStatus('')
-      setInput('')
+      draft.set('')
       setAttachments([])
       resetResearchPlan()
       setShowBrowserViewer(false)
@@ -281,7 +291,7 @@ export function Chat({ project }: { project?: Pick<Workspace, 'id' | 'name'> }) 
       setCurrentView('dashboard') // Ensure we are on the chat view
       // Reset other state
       setCurrentStatus('')
-      setInput('')
+      draft.set('')
       setAttachments([])
       resetResearchPlan()
       setShowBrowserViewer(false)
@@ -297,6 +307,7 @@ export function Chat({ project }: { project?: Pick<Workspace, 'id' | 'name'> }) 
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    const input = draft.get()
     if ((!input.trim() && attachments.length === 0) || isLoading || pendingInterrupt || submissionRef.current) return
     if (currentSessionId && activeRun) {
       await resumeRun(currentSessionId, activeRun, messages)
@@ -318,7 +329,7 @@ export function Chat({ project }: { project?: Pick<Workspace, 'id' | 'name'> }) 
 
       const newHistory = [...messages, userMessage]
       setMessages(newHistory)
-      setInput('')
+      if (draft.get() === input) draft.set('')
       setAttachments([])
       resetResearchPlan()
     
@@ -385,7 +396,7 @@ export function Chat({ project }: { project?: Pick<Workspace, 'id' | 'name'> }) 
   }, [setSidebarOpen])
 
   const handleStarterClick = (text: string, mode: string) => {
-      setInput(text)
+      draft.set(text)
       setSearchMode(mode)
       setComposerFocusSignal((count) => count + 1)
   }
@@ -410,7 +421,7 @@ export function Chat({ project }: { project?: Pick<Workspace, 'id' | 'name'> }) 
 
   // Render Content based on View
   const renderContent = () => {
-      if (currentView === 'discover') return <Discover />
+      if (currentView === 'discover') return <Discover workspaceId={workspaceId} />
       if (currentView === 'library') {
         return <Library workspaceId={workspaceId} chatHistory={chatHistory} onNewChat={handleNewChat} onSelectChat={handleChatSelect} onDeleteChat={handleDeleteChat} />
       }
@@ -504,15 +515,15 @@ export function Chat({ project }: { project?: Pick<Workspace, 'id' | 'name'> }) 
           )}
         </div>
 
-        <SettingsDialog 
-            open={showSettings} 
+        {showSettings && <SettingsDialog
+            open={showSettings}
             initialSection={settingsSection}
             onOpenChange={setShowSettings} 
             selectedModel={selectedModel}
             onModelChange={setSelectedModel}
             reasoningModel={reasoningModel}
             onReasoningModelChange={setReasoningModel}
-        />
+        />}
 
         {/* Chat-specific overlays (Scroll button, Interrupts) - only show in dashboard view */}
         {currentView === 'dashboard' && (
@@ -572,13 +583,10 @@ export function Chat({ project }: { project?: Pick<Workspace, 'id' | 'name'> }) 
            </>
         )}
 
-        {/* Input Area - Always visible or only in dashboard? Usually always visible in chat apps, but maybe hidden in Library? 
-            For now, let's keep it visible only in Dashboard/Chat view to avoid confusion.
-        */}
         {currentView === 'dashboard' && (
-            <ChatInput 
-            input={input}
-            setInput={setInput}
+            <ChatInput
+            draft={draft}
+            onNewChat={handleNewChat}
             attachments={attachments}
             setAttachments={setAttachments}
             onSubmit={handleSubmit}

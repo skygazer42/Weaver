@@ -1,19 +1,19 @@
 'use client'
 
-import React, { useRef, useEffect, useState, useCallback, useId } from 'react'
+import React, { useRef, useEffect, useState, useCallback, useId, useSyncExternalStore } from 'react'
+import type { createChatDraft } from '@/lib/chatDraft'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { ArrowUp, Globe, Bot, Paperclip, X, Mic, MicOff, ChevronDown, Settings2, Trash2, File as FileIcon, Bug, BookOpen, PenTool, TestTube, Plug, Rocket, ListChecks, Plus } from 'lucide-react'
+import { ArrowUp, Globe, Bot, Paperclip, X, ChevronDown, Settings2, Trash2, File as FileIcon, Bug, BookOpen, PenTool, TestTube, Plug, Rocket, ListChecks, Plus } from 'lucide-react'
 import { useI18n } from '@/lib/i18n/i18n-context'
 import { cn } from '@/lib/utils'
-import { toast } from 'sonner'
+import { VoiceInput } from './VoiceInput'
 import { createFilePreview } from '@/lib/file-utils'
-import { getApiBaseUrl } from '@/lib/api'
 import { useMcpConfig } from '@/hooks/useMcpConfig'
 
 interface ChatInputProps {
-  input: string
-  setInput: React.Dispatch<React.SetStateAction<string>>
+  draft: ReturnType<typeof createChatDraft>
+  onNewChat: () => void
   attachments: File[]
   setAttachments: (files: File[]) => void
   onSubmit: (e: React.FormEvent) => void
@@ -43,8 +43,8 @@ function AttachmentImage({ file }: { file: File }) {
 }
 
 export function ChatInput({
-  input,
-  setInput,
+  draft,
+  onNewChat,
   attachments,
   setAttachments,
   onSubmit,
@@ -62,6 +62,8 @@ export function ChatInput({
   focusSignal = 0,
   onOpenSettings,
 }: ChatInputProps) {
+  const input = useSyncExternalStore(draft.subscribe, draft.get, draft.get)
+  const setInput = draft.set
   const { t } = useI18n()
   const { config: mcpConfig, isLoading: mcpLoading, error: mcpError, refresh: refreshMcp } = useMcpConfig()
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -70,6 +72,8 @@ export function ChatInput({
   const mcpContainerRef = useRef<HTMLDivElement>(null)
   const commandMenuRef = useRef<HTMLDivElement>(null)
   const [showCommandMenu, setShowCommandMenu] = useState(false)
+  const [commandIndex, setCommandIndex] = useState(0)
+  const commandListId = useId()
   const [isMcpOpen, setIsMcpOpen] = useState(false)
   const [isDragging, setIsDragging] = useState(false)
   const [planState, setPlanState] = useState({ reset: planReset, open: false })
@@ -153,164 +157,37 @@ export function ChatInput({
   const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
       const val = e.target.value
       setInput(val)
-      if (val === '/') setShowCommandMenu(true)
-      else if (showCommandMenu && !val.startsWith('/')) setShowCommandMenu(false)
-  }
-
-  const [isListening, setIsListening] = useState(false)
-  const [isProcessingAudio, setIsProcessingAudio] = useState(false)
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null)
-  const audioChunksRef = useRef<Blob[]>([])
-
-  const startListening = async () => {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          sampleRate: 16000,
-          channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true
-        }
-      })
-
-      const mediaRecorder = new MediaRecorder(stream, {
-        mimeType: MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4'
-      })
-
-      mediaRecorderRef.current = mediaRecorder
-      audioChunksRef.current = []
-
-      mediaRecorder.ondataavailable = (event) => {
-        if (event.data.size > 0) {
-          audioChunksRef.current.push(event.data)
-        }
-      }
-
-      mediaRecorder.onstop = async () => {
-        stream.getTracks().forEach(track => track.stop())
-
-        if (audioChunksRef.current.length === 0) {
-          setIsListening(false)
-          setIsProcessingAudio(false)
-          return
-        }
-
-        setIsProcessingAudio(true)
-
-        try {
-          const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' })
-          const reader = new FileReader()
-          reader.onloadend = async () => {
-            const base64Audio = (reader.result as string).split(',')[1]
-
-            const response = await fetch(`${getApiBaseUrl()}/api/asr/recognize`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                audio_data: base64Audio,
-                format: 'webm',
-                sample_rate: 16000,
-                language_hints: ['zh', 'en']
-              })
-            })
-
-            const result = await response.json()
-
-            if (result.success && result.text) {
-              setInput(prev => prev + (prev ? ' ' : '') + result.text)
-              toast.success('Speech recognized')
-            } else if (result.error) {
-              if (response.status === 503) {
-                toast.info('Using browser fallback')
-                fallbackToWebSpeech()
-              } else {
-                toast.error(`ASR Error: ${result.error}`)
-              }
-            }
-          }
-          reader.readAsDataURL(audioBlob)
-        } catch (error) {
-          console.error('ASR error:', error)
-          toast.error('Recognition failed')
-        } finally {
-          setIsProcessingAudio(false)
-          setIsListening(false)
-        }
-      }
-
-      mediaRecorder.start(100)
-      setIsListening(true)
-      toast.info('Listening... Click to stop')
-
-    } catch (error) {
-      console.error('Microphone error:', error)
-      toast.error('Microphone access denied')
-      setIsListening(false)
-    }
-  }
-
-  const fallbackToWebSpeech = () => {
-    if (typeof window !== 'undefined' && !('webkitSpeechRecognition' in window)) {
-      toast.error('Web Speech API not supported')
-      return
-    }
-
-    // @ts-ignore
-    const SpeechRecognition = window.webkitSpeechRecognition as any
-    const recognition = new SpeechRecognition()
-    recognition.continuous = false
-    recognition.interimResults = true
-    recognition.lang = 'en-US' // Consider dynamic lang
-
-    recognition.onstart = () => setIsListening(true)
-    recognition.onend = () => setIsListening(false)
-    recognition.onerror = (event: any) => {
-      setIsListening(false)
-      console.error('Speech error:', event.error)
-    }
-    recognition.onresult = (event: any) => {
-      let finalTranscript = ''
-      for (let i = event.resultIndex; i < event.results.length; ++i) {
-        if (event.results[i].isFinal) {
-          finalTranscript += event.results[i][0].transcript
-        }
-      }
-      if (finalTranscript) {
-        setInput(prev => prev + (prev ? ' ' : '') + finalTranscript)
-      }
-    }
-
-    recognition.start()
-  }
-
-  const stopListening = () => {
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-      mediaRecorderRef.current.stop()
-    }
-    setIsListening(false)
+      setCommandIndex(0)
+      setShowCommandMenu(/^\/[^\s/]*$/.test(val))
+      if (val.startsWith('/')) setIsMcpOpen(false)
   }
 
   const handleCommandSelect = (cmd: string) => {
-      if (cmd === 'direct') setSearchMode('')
-      else if (['agent','ultra','web','deep','deep_agent'].includes(cmd)) setSearchMode(cmd)
-      if (cmd === 'clear') window.location.reload()
-
-      if (cmd === 'fix') setInput('Please fix the following code:\n\n')
-      if (cmd === 'explain') setInput('Please explain this concept:\n\n')
-      if (cmd === 'refactor') setInput('Please refactor this code to be more efficient:\n\n')
-      if (cmd === 'test') setInput('Please generate unit tests for:\n\n')
-
-      if (!['fix','explain','refactor','test'].includes(cmd)) setInput('')
-      setShowCommandMenu(false)
-      textareaRef.current?.focus()
+    if (cmd === 'clear') onNewChat()
+    else if (['agent', 'ultra', 'web'].includes(cmd)) setSearchMode(cmd)
+    const prompts: Record<string, string> = {
+      fix: t('promptFix'), explain: t('promptExplain'), refactor: t('promptRefactor'), test: t('promptTest'),
+    }
+    setInput(prompts[cmd] ? prompts[cmd] + '\n\n' : '')
+    setShowCommandMenu(false)
+    textareaRef.current?.focus()
   }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
+    if (commandOpen && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault()
+      const next = (activeIndex + (e.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length
+      setCommandIndex(next)
+      document.getElementById(`${commandListId}-${next}`)?.scrollIntoView({ block: 'nearest' })
+      return
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
-      onSubmit(e)
+      if (commandOpen) handleCommandSelect(matches[activeIndex].id)
+      else onSubmit(e)
     }
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' || e.key === 'Tab') {
         setShowCommandMenu(false)
         setIsMcpOpen(false)
     }
@@ -332,6 +209,12 @@ export function ChatInput({
       { id: 'test', label: t('commandTest'), icon: TestTube, desc: t('commandTestDesc') },
       { id: 'clear', label: t('clearChat'), icon: Trash2, desc: t('resetConversation') },
   ]
+  const term = input.slice(1).toLowerCase()
+  const matches = showCommandMenu && input.startsWith('/')
+    ? commands.filter(cmd => cmd.id.startsWith(term) || cmd.label.toLowerCase().includes(term))
+    : []
+  const commandOpen = matches.length > 0
+  const activeIndex = Math.min(commandIndex, matches.length - 1)
   
   return (
     <div
@@ -346,16 +229,20 @@ export function ChatInput({
         }
       }}
     >
-      {showCommandMenu && (
+      {commandOpen && (
         <div ref={commandMenuRef} className="absolute bottom-full left-4 z-50 mb-2 w-80 max-w-[calc(100%-2rem)] overflow-hidden rounded-lg border border-border/80 bg-popover text-popover-foreground shadow-elevated sm:left-6">
           <div className="border-b border-border/70 bg-surface-subtle px-3 py-2 text-[11px] font-semibold tracking-wide text-muted-foreground">{t('commands')}</div>
-          <div className="max-h-80 overflow-y-auto p-1.5">
-            {commands.map(cmd => (
-              <button
+          <div id={commandListId} role="listbox" aria-label={t('commands')} className="max-h-[min(20rem,42dvh)] overflow-y-auto overscroll-contain p-1.5">
+            {matches.map((cmd, index) => (
+              <div
                 key={cmd.id}
-                type="button"
+                id={`${commandListId}-${index}`}
+                role="option"
+                aria-selected={index === activeIndex}
+                onMouseDown={event => event.preventDefault()}
+                onMouseMove={() => setCommandIndex(index)}
                 onClick={() => handleCommandSelect(cmd.id)}
-                className="flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-left text-sm transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
+                className={cn('flex w-full cursor-pointer items-center gap-3 rounded-md px-2.5 py-2 text-left text-sm', index === activeIndex && 'bg-primary/10 text-primary')}
               >
                 <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border/70 bg-card text-muted-foreground">
                   <cmd.icon className="h-3.5 w-3.5" />
@@ -364,7 +251,8 @@ export function ChatInput({
                   <div className="font-medium">{cmd.label}</div>
                   <div className="text-xs text-muted-foreground">{cmd.desc}</div>
                 </div>
-              </button>
+                <span className="ml-auto font-mono text-xs text-muted-foreground">/{cmd.id}</span>
+              </div>
             ))}
           </div>
         </div>
@@ -372,14 +260,14 @@ export function ChatInput({
 
       {planOpen && <ResearchPlanEditor id={planId} topics={researchPlan} onChange={setResearchPlan} />}
 
-      <div className={cn('mb-2 flex w-full items-center gap-0.5 whitespace-nowrap', showPlan ? 'flex-wrap' : 'flex-nowrap')}>
+      <div className="mb-2 flex w-full flex-wrap items-center gap-0.5">
         {modes.map(mode => {
           const isActive = searchMode === mode.id
           return (
             <button
               key={mode.id}
               type="button"
-              aria-label={mode.id === 'agent' ? 'Agent' : mode.id === 'ultra' || mode.id === 'deep' ? t('ultra') : undefined}
+              aria-label={mode.label}
               aria-pressed={isActive}
               onClick={() => {
                 setSearchMode(isActive ? '' : mode.id)
@@ -477,7 +365,7 @@ export function ChatInput({
                 </div>
                 <button
                   type="button"
-                  aria-label={`Remove ${file.name}`}
+                  aria-label={t('removeAttachment').replace('{file}', file.name)}
                   onClick={() => removeAttachment(index)}
                   className="absolute right-0 top-0 flex h-5 w-5 items-center justify-center rounded border border-border bg-card text-muted-foreground opacity-100 shadow-xs transition-opacity hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 md:opacity-0 md:group-hover/attachment:opacity-100 md:group-focus-within/attachment:opacity-100"
                 >
@@ -495,6 +383,9 @@ export function ChatInput({
           onKeyDown={handleKeyDown}
           placeholder={searchMode === 'mcp' ? t('mcpAskPlaceholder') : t('askAnything')}
           aria-label={t('askAnything')}
+          aria-autocomplete="list"
+          aria-controls={commandOpen ? commandListId : undefined}
+          aria-activedescendant={commandOpen ? `${commandListId}-${activeIndex}` : undefined}
           disabled={isLoading || awaitingApproval}
           rows={1}
           className="block max-h-[200px] min-h-[72px] w-full resize-none bg-transparent px-4 pb-2 pt-4 text-base leading-6 text-foreground placeholder:text-muted-foreground focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
@@ -515,32 +406,14 @@ export function ChatInput({
             </Button>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            {!isLoading && (
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                aria-label={isListening ? 'Stop recording' : 'Record voice message'}
-                aria-pressed={isListening}
-                onClick={isListening ? stopListening : startListening}
-                disabled={isProcessingAudio}
-                className={cn(
-                  'rounded-full text-muted-foreground hover:text-foreground',
-                  isListening && 'bg-destructive-surface text-destructive hover:bg-destructive/15',
-                  isProcessingAudio && 'text-info'
-                )}
-              >
-                {isProcessingAudio ? (
-                  <div className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
-                ) : isListening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
-              </Button>
-            )}
+            {!isLoading && !awaitingApproval && <VoiceInput key={planReset} draft={draft} />}
             {canStop ? (
               <Button
                 type="button"
                 size="icon"
                 variant="outline"
                 aria-label={t('stopGenerating')}
+                title={t('stopGenerating')}
                 disabled={isStopping}
                 onClick={onStop}
                 className="h-9 w-9 rounded-full border-destructive-border text-destructive hover:bg-destructive-surface hover:text-destructive"
@@ -552,6 +425,7 @@ export function ChatInput({
                 type="button"
                 size="icon"
                 aria-label={t('sendMessage')}
+                title={t('sendMessage')}
                 onClick={onSubmit}
                 disabled={isLoading || awaitingApproval || (!input.trim() && attachments.length === 0)}
                 className="h-9 w-9 rounded-full disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100 disabled:shadow-none"

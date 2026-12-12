@@ -2,6 +2,7 @@
 
 import React, { useState, useMemo } from 'react'
 import { History, Plus } from 'lucide-react'
+import { toast } from 'sonner'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import type { useChatHistory } from '@/hooks/useChatHistory'
 import { useArtifacts } from '@/hooks/useArtifacts'
@@ -74,7 +75,7 @@ export function Library({ workspaceId, chatHistory, onNewChat, onSelectChat, onD
   const handleDelete = () => {
     if (!deleteId || !deleteType) return
     if (deleteType === 'session') onDeleteChat(deleteId)
-    else deleteArtifact(deleteId)
+    else if (!deleteArtifact(deleteId)) toast.error(t('libraryWriteFailed'))
     setDeleteId(null)
   }
 

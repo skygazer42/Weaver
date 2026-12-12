@@ -1,4 +1,4 @@
-import type { ChatRun } from '@/types/chat'
+import type { Artifact, ChatRun } from '@/types/chat'
 
 export class StorageService {
   private static key(key: string, workspaceId?: string): string {
@@ -39,8 +39,34 @@ export class StorageService {
     return this.getItem<T[]>(this.key('weaver-artifacts', workspaceId)) || []
   }
 
-  static saveArtifacts<T>(artifacts: T[], workspaceId?: string): void {
-    this.setItem(this.key('weaver-artifacts', workspaceId), artifacts)
+  private static changeArtifacts(change: (items: Artifact[]) => Artifact[], workspaceId?: string): Artifact[] | null {
+    if (typeof window === 'undefined') return null
+    const key = this.key('weaver-artifacts', workspaceId)
+    try {
+      // Read at click time. Two messages can have been mounted before either was saved.
+      const latest = JSON.parse(window.localStorage.getItem(key) ?? '[]')
+      if (!Array.isArray(latest)) return null
+      const next = change(latest)
+      return this.setItem(key, next) ? next : null
+    } catch {
+      return null
+    }
+  }
+
+  static addArtifact(draft: Omit<Artifact, 'id' | 'createdAt' | 'updatedAt'>, workspaceId?: string): boolean {
+    const now = Date.now()
+    const item: Artifact = {
+      ...draft,
+      id: now.toString() + Math.random().toString(36).slice(2),
+      createdAt: now,
+      updatedAt: now,
+      tags: draft.tags ?? [],
+    }
+    return this.changeArtifacts(items => [item, ...items], workspaceId) !== null
+  }
+
+  static deleteArtifact(id: string, workspaceId?: string): Artifact[] | null {
+    return this.changeArtifacts(items => items.filter(item => item.id !== id), workspaceId)
   }
 
   static getSessionMessages<T>(sessionId: string, workspaceId?: string): T[] {

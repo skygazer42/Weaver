@@ -16,6 +16,41 @@ interface RunConnection {
   run: ChatRun
 }
 
+// Store text and its cursor together. On a crash the server can replay from the
+// last saved cursor. On navigation or disconnect persist the final delta now.
+function runSnapshots(connection: RunConnection, workspaceId: string | undefined, signal: AbortSignal) {
+  let timer: number | undefined
+  let hasText = false
+  const save = () => {
+    window.clearTimeout(timer)
+    timer = undefined
+    StorageService.saveRunSnapshot(connection.sessionId, connection.run, workspaceId)
+  }
+  const flush = () => {
+    if (timer !== undefined) save()
+  }
+  const visibilityChanged = () => {
+    if (document.hidden) flush()
+  }
+  signal.addEventListener('abort', flush)
+  window.addEventListener('pagehide', flush)
+  document.addEventListener('visibilitychange', visibilityChanged)
+  return {
+    update(message: Message, textOnly: boolean) {
+      connection.run.assistant = message
+      if (!textOnly || !hasText) save()
+      else timer ??= window.setTimeout(save, 250)
+      hasText = Boolean(message.content)
+    },
+    close() {
+      signal.removeEventListener('abort', flush)
+      window.removeEventListener('pagehide', flush)
+      document.removeEventListener('visibilitychange', visibilityChanged)
+      flush()
+    },
+  }
+}
+
 function cancelThread(threadId: string) {
   return fetch(getApiBaseUrl() + '/api/chat/cancel/' + encodeURIComponent(threadId), { method: 'POST' })
 }
@@ -105,6 +140,7 @@ export function useChatStream({ selectedModel, reasoningModel, searchMode, works
     setCurrentStatus(reconnecting && !stoppingRef.current ? 'Reconnecting…' : '')
     setIsLoading(true)
     const run = connection?.run
+    const snapshots = connection && runSnapshots(connection, workspaceId, controller.signal)
 
     try {
       const url = getApiBaseUrl() + path
@@ -225,12 +261,14 @@ export function useChatStream({ selectedModel, reasoningModel, searchMode, works
         const events = consumeChunk(streamState, chunk, { flush: done })
 
         let changed = false
+        let textOnly = true
         for (const data of events) {
           if (run && data.id !== undefined) {
             if (data.id <= (run.lastEventId ?? 0)) continue
             run.lastEventId = data.id
           }
           changed = true
+          if (data.type !== 'text') textOnly = false
           if (data.type === 'run_status') {
             const status = data.data?.status as RunStatus
             if (!Object.hasOwn(RUN_STATUS_LABELS, status)) continue
@@ -402,10 +440,9 @@ export function useChatStream({ selectedModel, reasoningModel, searchMode, works
         }
 
         // Publish once per read, after applying all events in wire order.
-        if (changed) syncAssistantMessage()
-        if (run && connection && changed) {
-          run.assistant = assistantMessage
-          StorageService.saveRunSnapshot(connection.sessionId, run, workspaceId)
+        if (changed) {
+          syncAssistantMessage()
+          snapshots?.update(assistantMessage, textOnly)
         }
         if (done || (!run && interrupted)) break
       }
@@ -456,6 +493,7 @@ export function useChatStream({ selectedModel, reasoningModel, searchMode, works
         ])
       }
     } finally {
+      snapshots?.close()
       if (abortControllerRef.current === controller) {
         setIsLoading(false)
         abortControllerRef.current = null

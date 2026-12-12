@@ -3,45 +3,22 @@
 import React, { useRef, useState, memo } from 'react'
 import Image from 'next/image'
 import logo from '@/public/logo.png'
-import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
-import remarkGfm from 'remark-gfm'
-import remarkMath from 'remark-math'
-import rehypeKatex from 'rehype-katex'
-import dynamic from 'next/dynamic'
 import { cn } from '@/lib/utils'
 import { Check, Copy, Pencil, Volume2, VolumeX, Loader2, FolderPlus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { DataTableView } from './DataTableView'
 import { ErrorBoundary } from 'react-error-boundary'
 import { toast } from 'sonner'
-import type { Message, MessageSource } from '@/types/chat'
+import type { Message } from '@/types/chat'
 import type { StudioSource } from '@/lib/researchStudio'
 import { ThinkingProcess } from './message/ThinkingProcess'
-import { CodeBlock } from './message/CodeBlock'
-import { CitationBadge } from './message/CitationBadge'
-import { useArtifacts } from '@/hooks/useArtifacts'
+import { StorageService } from '@/lib/storage-service'
 import { useI18n } from '@/lib/i18n/i18n-context'
-import { getApiBaseUrl, getArtifactDownloadUrl } from '@/lib/api'
+import { getApiBaseUrl } from '@/lib/api'
 
-// Lazy load MermaidBlock as it's a heavy dependency
-const MermaidBlock = dynamic(() => import('./MermaidBlock').then(mod => mod.MermaidBlock), {
-    loading: () => (
-        <div className="flex items-center justify-center gap-2 rounded-lg border border-border/70 bg-surface-subtle py-8 text-sm text-muted-foreground">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            <span>Loading visualization...</span>
-        </div>
-    ),
-    ssr: false 
-})
+const MessageMarkdown = React.lazy(() => import('./MessageMarkdown'))
 
-function ErrorFallback({ error }: { error: Error }) {
-    return (
-        <div className="rounded-lg border border-destructive-border bg-destructive-surface p-4 text-xs text-destructive">
-            <p className="font-semibold">Visualization Error</p>
-            <pre className="mt-1 opacity-70">{error.message}</pre>
-        </div>
-    )
-}
+// Restrict the plain path to single lines without markup, entities or links.
+const plainLine = /^[\p{L}\p{N}][\p{L}\p{N}\p{M} ,，。！？；、：「」『』（）'’!?-]*$/u
 
 // Helper to normalize LaTeX delimiters
 const preprocessContent = (content: string) => {
@@ -50,85 +27,6 @@ const preprocessContent = (content: string) => {
         .replace(/\\\(([\s\S]*?)\\\)/g, '$$$1$$') // \( ... \) -> $ ... $
         .replace(/\\\[([\s\S]*?)\\\]/g, '$$$$$1$$$$') // \[ ... \] -> $$ ... $$
 }
-
-// Keep code and table state when surrounding chat controls rerender.
-const MarkdownContent = memo(function MarkdownContent({ content, workspaceId, sources, onCitationClick }: {
-  content: string
-  workspaceId?: string
-  sources?: readonly (StudioSource | MessageSource)[]
-  onCitationClick?: (sourceIndex: number) => void
-}) {
-  const withCitations = (children: React.ReactNode) => React.Children.map(children, child =>
-    typeof child === 'string' ? child.split(/(\[\d+\])/g).map((part, i) => {
-      const match = /^\[(\d+)\]$/.exec(part)
-      return match ? <CitationBadge key={i} num={match[1]} sources={sources} onCitationClick={onCitationClick} /> : part
-    }) : child)
-  return (
-    <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={[rehypeKatex]}
-        disallowedElements={workspaceId ? ['img'] : undefined}
-        urlTransform={(url) => workspaceId && url.startsWith('/api/workspaces/' + workspaceId + '/')
-            ? getArtifactDownloadUrl(url) ?? ''
-            : defaultUrlTransform(url)}
-        components={{
-            pre: ({children}) => <>{children}</>,
-            p: ({node, children, ...props}) => (
-                 <p className="mb-2 last:mb-0 leading-7" {...props}>
-                    {withCitations(children)}
-                 </p>
-            ),
-            li: ({ node, children, ...props }) => <li {...props}>{withCitations(children)}</li>,
-            td: ({ node, children, ...props }) => <td {...props}>{withCitations(children)}</td>,
-            strong: ({ node, children, ...props }) => <strong {...props}>{withCitations(children)}</strong>,
-            em: ({ node, children, ...props }) => <em {...props}>{withCitations(children)}</em>,
-            code: ({node, className, children, ...props}: any) => {
-                const match = /language-(\w+)/.exec(className || '')
-                const isInline = !match && !String(children).includes('\n')
-                const content = String(children).replace(/\n$/, '')
-
-                // Check for Mermaid
-                if (match && match[1] === 'mermaid') {
-                    return (
-                        <ErrorBoundary FallbackComponent={ErrorFallback}>
-                            <MermaidBlock code={content} />
-                        </ErrorBoundary>
-                    )
-                }
-
-                // Check for JSON/CSV
-                if (match && (match[1] === 'json' || match[1] === 'csv')) {
-                    return (
-                        <div className="flex flex-col gap-2">
-                            <ErrorBoundary FallbackComponent={() => null}>
-                                <DataTableView data={content} type={match[1] as 'json'|'csv'} />
-                            </ErrorBoundary>
-                            <CodeBlock language={match[1]} value={content} />
-                        </div>
-                    )
-                }
-
-                if (isInline) {
-                   return (
-                        <code className="whitespace-pre-wrap break-words font-mono" {...props}>
-                            {children}
-                        </code>
-                   )
-                }
-
-                return (
-                    <CodeBlock language={match ? match[1] : 'text'} value={content} />
-                )
-            },
-            a: ({node, ...props}) => (
-                <a className="font-medium text-primary underline underline-offset-4 hover:text-primary/80" {...props} />
-            )
-        }}
-    >
-      {content}
-    </ReactMarkdown>
-  )
-})
 
 interface MessageItemProps {
     message: Message
@@ -150,35 +48,46 @@ const MessageItemBase = ({ message, onEdit, workspaceId, sources: studioSources,
   const [isTTSLoading, setIsTTSLoading] = useState(false)
   const audioRef = useRef<HTMLAudioElement | null>(null)
 
-  const { saveArtifact } = useArtifacts(workspaceId)
-
   // Preprocess content for Math rendering
-  const displayContent = preprocessContent(message.content || '')
+  const displayContent = React.useMemo(() => preprocessContent(message.content || ''), [message.content])
+  const plainText = <p className="whitespace-pre-wrap">{message.content}</p>
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(message.content)
-    setCopied(true)
-    toast.success('Message copied')
-    setTimeout(() => setCopied(false), 2000)
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(message.content)
+      setCopied(true)
+      toast.success(t('messageCopied'))
+      setTimeout(() => setCopied(false), 2000)
+    } catch {
+      toast.error(t('copyError'))
+    }
   }
 
   const handleSaveToLibrary = () => {
-    saveArtifact({
+    const success = StorageService.addArtifact({
         type: 'text',
         title: message.content.slice(0, 30) + '...',
         content: message.content,
         tags: ['Saved Chat']
-    })
+    }, workspaceId)
+    if (!success) {
+      toast.error(t('libraryWriteFailed'))
+      return
+    }
     setSaved(true)
-    toast.success('Saved to Library')
+    toast.success(t('savedToLibrary'))
     setTimeout(() => setSaved(false), 2000)
   }
 
   const handleSpeak = async () => {
     // If playing, stop
-    if (isPlaying && audioRef.current) {
-      audioRef.current.pause()
-      audioRef.current.currentTime = 0
+    if (isPlaying) {
+      if (audioRef.current) {
+        audioRef.current.pause()
+        audioRef.current.currentTime = 0
+      } else if ('speechSynthesis' in window) {
+        speechSynthesis.cancel()
+      }
       setIsPlaying(false)
       return
     }
@@ -193,7 +102,7 @@ const MessageItemBase = ({ message, onEdit, workspaceId, sources: studioSources,
       .trim()
 
     if (!plainText) {
-      toast.error('No readable content found')
+      toast.error(t('noReadable'))
       return
     }
 
@@ -221,7 +130,7 @@ const MessageItemBase = ({ message, onEdit, workspaceId, sources: studioSources,
         }
 
         audio.onerror = () => {
-          toast.error('Audio playback failed')
+          toast.error(t('speechError'))
           setIsPlaying(false)
         }
 
@@ -231,7 +140,7 @@ const MessageItemBase = ({ message, onEdit, workspaceId, sources: studioSources,
         // TTS service unavailable, fallback to browser
         fallbackToWebTTS(plainText)
       } else {
-        toast.error(result.error || 'TTS failed')
+        toast.error(result.error || t('speechError'))
       }
     } catch (error) {
       console.error('TTS error:', error)
@@ -245,16 +154,17 @@ const MessageItemBase = ({ message, onEdit, workspaceId, sources: studioSources,
   const fallbackToWebTTS = (text: string) => {
     if ('speechSynthesis' in window) {
       const utterance = new SpeechSynthesisUtterance(text.slice(0, 500))
-      utterance.lang = 'en-US' // Default to EN or check locale
+      audioRef.current = null
+      utterance.lang = document.documentElement.lang
       utterance.onend = () => setIsPlaying(false)
-      utterance.onerror = () => {
-        toast.error('Browser TTS failed')
+      utterance.onerror = event => {
+        if (event.error !== 'canceled' && event.error !== 'interrupted') toast.error(t('speechError'))
         setIsPlaying(false)
       }
       speechSynthesis.speak(utterance)
       setIsPlaying(true)
     } else {
-      toast.error('Browser TTS not supported')
+      toast.error(t('speechUnsupported'))
     }
   }
   
@@ -309,14 +219,14 @@ const MessageItemBase = ({ message, onEdit, workspaceId, sources: studioSources,
         {isEditing ? (
             <div className="w-full rounded-lg border border-primary/40 bg-card p-4 shadow-surface">
                 <textarea 
-                    aria-label="Edit message"
+                    aria-label={t('editMessage')}
                     value={editContent} 
                     onChange={e => setEditContent(e.target.value)} 
                     className="w-full bg-transparent resize-none focus:outline-none min-h-[100px] text-sm leading-relaxed"
                 />
                 <div className="flex justify-end gap-2 mt-3">
-                    <Button size="sm" variant="ghost" onClick={() => setIsEditing(false)}>Cancel</Button>
-                    <Button size="sm" onClick={handleSaveEdit}>Save & Submit</Button>
+                    <Button size="sm" variant="ghost" onClick={() => setIsEditing(false)}>{t('cancel')}</Button>
+                    <Button size="sm" disabled={!editContent.trim()} onClick={handleSaveEdit}>{t('saveAndSubmit')}</Button>
                 </div>
             </div>
         ) : hideAssistantBubble ? null : (
@@ -332,7 +242,13 @@ const MessageItemBase = ({ message, onEdit, workspaceId, sources: studioSources,
                   "prose max-w-none break-words text-[15px] leading-7",
                   isUser && "prose-on-primary"
               )}>
-                <MarkdownContent content={displayContent} workspaceId={workspaceId} sources={message.sources?.length ? message.sources : studioSources} onCitationClick={onCitationClick ? openCitation : undefined} />
+                {plainLine.test(displayContent) ? plainText : displayContent && (
+                  <ErrorBoundary fallback={plainText}>
+                    <React.Suspense fallback={plainText}>
+                      <MessageMarkdown content={displayContent} workspaceId={workspaceId} sources={message.sources?.length ? message.sources : studioSources} onCitationClick={onCitationClick ? openCitation : undefined} />
+                    </React.Suspense>
+                  </ErrorBoundary>
+                )}
 
                 {sources.length > 0 && (
                   <details open={message.runStatus === 'insufficient_evidence'} className="not-prose mt-5 overflow-hidden rounded-lg border border-border/80 bg-card text-sm text-muted-foreground shadow-xs">
@@ -382,7 +298,8 @@ const MessageItemBase = ({ message, onEdit, workspaceId, sources: studioSources,
                         variant="ghost"
                         size="icon"
                         type="button"
-                        aria-label={copied ? 'Message copied' : 'Copy message'}
+                        aria-label={t(copied ? 'messageCopied' : 'copyMessage')}
+                        title={t(copied ? 'messageCopied' : 'copyMessage')}
                         className="h-7 w-7 text-muted-foreground hover:text-foreground"
                         onClick={handleCopy}
                     >
@@ -396,7 +313,8 @@ const MessageItemBase = ({ message, onEdit, workspaceId, sources: studioSources,
                           variant="ghost"
                           size="icon"
                           type="button"
-                          aria-label={isPlaying ? 'Stop speaking' : 'Speak message'}
+                          aria-label={t(isPlaying ? 'stopSpeaking' : 'speakMessage')}
+                          title={t(isPlaying ? 'stopSpeaking' : 'speakMessage')}
                           className={cn(
                             "h-7 w-7 text-muted-foreground hover:text-foreground",
                             isPlaying && "text-primary"
@@ -416,7 +334,8 @@ const MessageItemBase = ({ message, onEdit, workspaceId, sources: studioSources,
                           variant="ghost"
                           size="icon"
                           type="button"
-                          aria-label={saved ? 'Saved to Library' : 'Save to Library'}
+                          aria-label={t(saved ? 'savedToLibrary' : 'saveToLibrary')}
+                          title={t(saved ? 'savedToLibrary' : 'saveToLibrary')}
                           className="h-7 w-7 text-muted-foreground hover:text-foreground"
                           onClick={handleSaveToLibrary}
                       >
@@ -429,7 +348,8 @@ const MessageItemBase = ({ message, onEdit, workspaceId, sources: studioSources,
                         variant="ghost" 
                         size="icon" 
                         type="button"
-                        aria-label="Edit message"
+                        aria-label={t('editMessage')}
+                        title={t('editMessage')}
                         className="h-7 w-7 text-muted-foreground hover:text-foreground"
                         onClick={() => setIsEditing(true)}
                     >

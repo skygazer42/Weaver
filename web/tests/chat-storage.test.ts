@@ -1,6 +1,37 @@
 import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { StorageService } from '../lib/storage-service'
+import type { Artifact } from '../types/chat'
+
+test('library actions use the latest copy and keep workspace changes separate', (t) => {
+  const items = new Map<string, string>()
+  const localStorage = {
+    getItem: (key: string) => items.get(key) ?? null,
+    setItem: (key: string, value: string) => { items.set(key, value) },
+  }
+  Object.defineProperty(globalThis, 'window', { value: { localStorage }, configurable: true })
+  t.after(() => Reflect.deleteProperty(globalThis, 'window'))
+
+  const draft = { type: 'text', title: 'Research', content: 'First' } as const
+  assert.ok(StorageService.addArtifact(draft, 'alpha'))
+  const [first] = StorageService.getArtifacts<Artifact>('alpha')
+  assert.ok(StorageService.addArtifact({ ...draft, content: 'Second' }, 'alpha'))
+  assert.ok(StorageService.addArtifact(draft, 'beta'))
+  assert.deepEqual(StorageService.getArtifacts<Artifact>('alpha').map(item => item.content), ['Second', 'First'])
+  assert.deepEqual(StorageService.deleteArtifact(first.id, 'alpha')?.map(item => item.content), ['Second'])
+  assert.equal(StorageService.getArtifacts('beta').length, 1)
+  assert.equal(StorageService.getArtifacts().length, 0)
+
+  items.set('weaver-artifacts', 'damaged')
+  assert.equal(StorageService.addArtifact(draft), false)
+  assert.equal(StorageService.deleteArtifact('unknown'), null)
+  assert.equal(items.get('weaver-artifacts'), 'damaged')
+  const snapshot = new Map(items)
+  t.mock.method(console, 'error', () => {})
+  localStorage.setItem = () => { throw new Error('Storage unavailable') }
+  assert.equal(StorageService.addArtifact(draft, 'alpha'), false)
+  assert.deepEqual(items, snapshot)
+})
 
 test('project chat histories, messages, and resumable runs stay in their workspace', (t) => {
   const localStorage = Object.create({

@@ -571,6 +571,210 @@ class ChatBrowserTests(unittest.TestCase):
         expect(domain).to_have_value("")
         expect(page.locator("[data-source-index]")).to_have_count(7)
 
+    def test_project_mobile_report_retry_and_history_refresh_preserve_draft(self):
+        page = self.page
+        page.set_viewport_size({"width": 390, "height": 844})
+        workspace_id = "123456789abc4123a123456789abcdef"
+        path = f"/api/workspaces/{workspace_id}"
+        tasks = [
+            {
+                "id": f"{i:032x}",
+                "artifact_id": f"aaaaaaaaaaaa40008000{i:012x}",
+                "prompt": f"Study {i}",
+                "workflow": "requirements-spec",
+                "status": "completed",
+            }
+            for i in range(30)
+        ]
+        calls = []
+
+        def project_data(route):
+            suffix = urlparse(route.request.url).path.removeprefix(path)
+            calls.append(suffix)
+            status = 200
+            if not suffix:
+                data = {"id": workspace_id, "name": "Sample", "files": [], "runs": []}
+            elif suffix == "/tasks":
+                data = tasks
+            elif suffix == "/schedules":
+                data = []
+            elif suffix.startswith("/deliverables/"):
+                artifact_id = suffix.rsplit("/", 1)[1]
+                index = int(artifact_id[-12:], 16)
+                if index == 29 and calls.count(suffix) == 1:
+                    status, data = 503, {"detail": "Report unavailable"}
+                else:
+                    data = {
+                        "id": artifact_id, "task_id": tasks[index]["id"],
+                        "title": f"Report {index}", "content": f"Findings {index}", "sources": [],
+                    }
+            else:
+                status, data = 404, {}
+            route.fulfill(status=status, json=data, headers={"Access-Control-Allow-Origin": "*"})
+
+        page.route("**/api/workspaces/**", project_data)
+        page.goto(f"{self.origin}/workspace?workspace_id={workspace_id}")
+        expect(page.get_by_role("heading", name="Report 0")).to_be_in_viewport()
+        page.get_by_role("button", name="New task", exact=True).click()
+        prompt = page.get_by_label("Task prompt")
+        prompt.fill("Keep this draft")
+        page.get_by_role("button", name="Task history", exact=True).click()
+        page.get_by_role("searchbox", name="Search tasks").fill("Study 29")
+        page.get_by_role("button", name="Study 29").click()
+        expect(page.get_by_role("alert").filter(has_text="Report unavailable")).to_be_visible()
+        expect(page.get_by_text("Findings 0")).to_have_count(0)
+        page.get_by_role("button", name="Retry", exact=True).click()
+        expect(page.get_by_text("Findings 29")).to_be_visible()
+        page.get_by_role("button", name="Task history", exact=True).click()
+        with page.expect_response("**/tasks"):
+            page.get_by_role("button", name="Refresh tasks").click()
+        page.get_by_role("button", name="New task", exact=True).click()
+        expect(prompt).to_have_value("Keep this draft")
+        page.get_by_role("button", name="Task results", exact=True).click()
+        expect(page.get_by_text("Findings 29")).to_be_visible()
+        self.assertEqual(
+            [s for s in calls if s.startswith("/deliverables")],
+            [f"/deliverables/{tasks[i]['artifact_id']}" for i in (0, 29, 29)],
+        )
+        self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+        page.set_viewport_size({"width": 320, "height": 700})
+        page.evaluate("localStorage.setItem('weaver-language', 'ja')")
+        page.reload(wait_until="domcontentloaded")
+        expect(page.get_by_role("heading", name="Report 0")).to_be_visible()
+        expect(page.get_by_role("button", name="プロジェクトを編集")).to_be_in_viewport()
+        self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+        buttons = page.locator("header").locator("a,button").evaluate_all(
+            "els => els.map(el => el.getBoundingClientRect().toJSON())"
+        )
+        for previous, current in zip(buttons, buttons[1:], strict=False):
+            self.assertLessEqual(previous["right"], current["left"])
+
+    def test_command_palette_keyboard_filter_and_reset_without_reload(self):
+        page = self.page
+        page.set_viewport_size({"width": 390, "height": 844})
+        self.input.fill("/")
+        menu = page.get_by_role("listbox", name="Commands")
+        expect(menu).to_be_in_viewport()
+        self.input.press("ArrowDown")
+        expect(menu.get_by_role("option", selected=True)).to_contain_text("/ultra")
+        self.input.press("Enter")
+        expect(menu).to_be_hidden()
+        expect(self.input).to_be_focused()
+        expect(self.input).to_have_value("")
+        expect(page.get_by_role("button", name="Deep Research", exact=True)).to_have_attribute(
+            "aria-pressed", "true"
+        )
+        self.input.fill("/fix")
+        expect(menu.get_by_role("option")).to_have_count(1)
+        self.input.press("Escape")
+        expect(menu).to_be_hidden()
+        expect(self.input).to_have_value("/fix")
+        self.input.fill("/explain")
+        self.input.press("Enter")
+        expect(self.input).to_have_value("Please explain this concept\n\n")
+        page.evaluate("window.samePage = true")
+        self.input.fill("/clear")
+        self.input.press("Enter")
+        expect(self.input).to_have_value("")
+        self.assertTrue(page.evaluate("window.samePage"))
+        self.assertEqual(len(self.fixture.submissions), 0)
+
+    def test_voice_capture_stops_and_discards_late_results_across_chats(self):
+        page = self.page
+        page.evaluate("""() => {
+            window.stops = 0
+            window.asrCalls = 0
+            const stream = { getTracks: () => [{stop() {window.stops++}}] }
+            Object.defineProperty(navigator, 'mediaDevices', {
+              value: {getUserMedia: async () => stream}
+            })
+            window.MediaRecorder = class {
+              static isTypeSupported() {return true}
+              start() {this.state = 'recording'}
+              stop() {
+                this.state = 'inactive'
+                this.ondataavailable({data: new Blob(['sample'])})
+                this.onstop()
+              }
+            }
+            const originalFetch = window.fetch
+            window.fetch = (url, options) => {
+              if (String(url).endsWith('/api/asr/recognize')) {
+                window.asrCalls++
+                window.requestSignal = options.signal
+                return new Promise(resolve => {
+                  window.finishASR = () => resolve(Response.json({success:true, text:'Late result'}))
+                })
+              }
+              return originalFetch(url, options)
+            }
+        }""")
+        record = page.get_by_role("button", name="Record voice message")
+        stop = page.get_by_role("button", name="Stop recording")
+        new_chat = page.get_by_role("button", name="New Investigation")
+        record.click()
+        expect(stop).to_be_visible()
+        new_chat.click()
+        page.wait_for_function("window.stops === 1")
+        self.assertEqual(page.evaluate("window.asrCalls"), 0)
+        record.click()
+        stop.click()
+        page.wait_for_function("window.asrCalls === 1")
+        new_chat.click()
+        page.wait_for_function("window.requestSignal.aborted && window.stops === 2")
+        self.input.fill("New draft")
+        page.evaluate("window.finishASR()")
+        expect(self.input).to_have_value("New draft")
+
+    def test_draft_survives_navigation_and_ime_enter_does_not_send(self):
+        self.choose_agent()
+        self.input.fill("Remember 研究")
+        self.input.evaluate("""el => el.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'Enter', code: 'Enter', isComposing: true, bubbles: true, cancelable: true
+        }))""")
+        self.page.get_by_role("button", name="Library", exact=True).click()
+        self.page.get_by_role("button", name="Dashboard", exact=True).click()
+        expect(self.input).to_have_value("Remember 研究")
+        self.assertEqual(len(self.fixture.submissions), 0)
+        self.input.press("End")
+        self.input.press("Shift+Enter")
+        self.input.press("Enter")
+        expect(self.page.get_by_text("Receipt saved", exact=True)).to_be_visible()
+        self.assertEqual(len(self.fixture.submissions), 1)
+        self.assertEqual(self.fixture.submissions[0].request["messages"][-1]["content"], "Remember 研究")
+        expect(self.input).to_have_value("")
+
+    def test_rich_reply_loads_math_code_and_saves_both_visible_replies(self):
+        page = self.page
+        content = "Study [1] and $x^2$\n\n```python\nprint(42)\n```"
+        page.evaluate("""content => {
+            localStorage.setItem('weaver-history', JSON.stringify([{id:'rich',title:'Rich reply'}]))
+            localStorage.setItem('session_rich', JSON.stringify([
+                {id:'a',role:'assistant',content:'Plain text'},
+                {id:'b',role:'assistant',content,sources:[{title:'Study',url:'https://example.org/study'}]}
+            ]))
+        }""", content)
+        page.reload(wait_until="domcontentloaded")
+        page.get_by_role("button", name="Rich reply", exact=True).click()
+        transcript = page.get_by_test_id("virtuoso-item-list")
+        expect(transcript.locator(".katex")).to_be_visible()
+        code = transcript.get_by_role("code").filter(has_text="print(42)")
+        expect(code.locator(".token").first).to_be_visible()
+        expect(code).to_have_text("print(42)")
+        expect(transcript.get_by_role("button", name="Copy code")).to_be_visible()
+        page.evaluate("""() => Object.defineProperty(navigator, 'clipboard', {
+            value: {writeText: async () => {throw new Error('Clipboard unavailable')}}
+        })""")
+        transcript.get_by_role("button", name="Copy code").click()
+        expect(page.get_by_text("Could not copy to the clipboard.", exact=True)).to_be_visible()
+        expect(transcript.get_by_role("button", name="Copy code")).to_be_visible()
+        buttons = transcript.get_by_role("button", name="Save to Library", exact=True)
+        expect(buttons).to_have_count(2)
+        buttons.last.click()
+        buttons.first.click()
+        saved = page.evaluate("JSON.parse(localStorage.getItem('weaver-artifacts')).map(x => x.content)")
+        self.assertEqual(saved, ["Plain text", content])
+
     def test_agent_history_survives_reload_and_reopen(self):
         self.choose_agent()
         self.submit(f"Remember receipt {BOOKMARK}")
@@ -594,6 +798,36 @@ class ChatBrowserTests(unittest.TestCase):
         )
         self.assertEqual({request["search_mode"] for request in requests}, {"agent"})
         self.assertEqual(len({run.id for run in self.fixture.submissions}), 3)
+
+    def test_reload_flushes_pending_text_and_resumes_at_the_saved_cursor(self):
+        self.choose_agent()
+        self.submit("Continue the report")
+        expect(self.status).to_have_text("Running")
+        run = self.fixture.submissions[-1]
+        run.emit("text", {"content": "First paragraph"})
+        transcript = self.page.get_by_test_id("virtuoso-item-list")
+        expect(transcript).to_contain_text("First paragraph")
+        # Hold the trailing save until pagehide, even on a slow CI browser.
+        self.page.evaluate("""() => {
+            const schedule = window.setTimeout
+            window.setTimeout = (fn, ms, ...args) =>
+                schedule(fn, ms === 250 ? 60000 : ms, ...args)
+        }""")
+        run.emit("text", {"content": " and second"})
+        expect(transcript).to_contain_text("First paragraph and second")
+        saved = self.page.evaluate(
+            "id => JSON.parse(localStorage.getItem('research_' + id))",
+            run.request["conversation_id"],
+        )
+        self.assertEqual(saved["lastEventId"], 3)
+        self.assertEqual(saved["assistant"]["content"], "First paragraph")
+        with self.page.expect_request(lambda r: r.method == "GET" and "/api/chat/sse/" in r.url):
+            self.page.reload(wait_until="domcontentloaded")
+        run.finish(" paragraph")
+        expect(self.status).to_have_text("Completed")
+        expect(transcript).to_contain_text("First paragraph and second paragraph")
+        self.assertEqual(run.cursors, [4])
+        self.assertEqual(len(self.fixture.submissions), 1)
 
     def test_reload_before_headers_reopens_tool_run_and_stops_it(self):
         self.choose_agent()

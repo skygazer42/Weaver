@@ -3,14 +3,13 @@
 import { Sparkles, TrendingUp, Search, Plus, Check } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { SearchInput } from '@/components/ui/search-input'
-import { useArtifacts } from '@/hooks/useArtifacts'
+import { StorageService } from '@/lib/storage-service'
 import { toast } from 'sonner'
 import { useState } from 'react'
 import { useI18n } from '@/lib/i18n/i18n-context'
 
-export function Discover() {
+export function Discover({ workspaceId }: { workspaceId?: string }) {
   const { t } = useI18n()
-  const { saveArtifact } = useArtifacts()
   const [addedIds, setAddedIds] = useState<string[]>([])
   const [searchQuery, setSearchQuery] = useState('')
   const featured = [
@@ -23,12 +22,16 @@ export function Discover() {
   const filteredTemplates = featured.filter(item => `${item.title} ${item.desc}`.toLowerCase().includes(query))
 
   const handleAddTemplate = (item: (typeof featured)[number]) => {
-    saveArtifact({
+    const saved = StorageService.addArtifact({
         type: 'text',
         title: item.title,
         content: t('templateContent').replace('{title}', item.title).replace('{description}', item.desc),
         tags: ['Template']
-    })
+    }, workspaceId)
+    if (!saved) {
+      toast.error(t('libraryWriteFailed'))
+      return
+    }
     setAddedIds(prev => [...prev, item.id])
     toast.success(t('templateAdded').replace('{title}', item.title))
     setTimeout(() => {
