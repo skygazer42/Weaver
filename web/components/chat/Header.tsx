@@ -61,12 +61,14 @@ export function Header({ project, sidebarOpen, onToggleSidebar, onNewChat, selec
 
   return (
     <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border/80 bg-background/90 px-3 backdrop-blur-md sm:px-5">
-      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+      <div className="flex shrink-0 items-center gap-0.5 sm:min-w-0 sm:flex-1 sm:gap-1.5">
         <Button
           type="button"
           variant="ghost"
           size="icon"
           onClick={onToggleSidebar}
+          id="sidebar-trigger"
+          aria-expanded={sidebarOpen}
           aria-label={sidebarOpen ? t('collapseSidebar') : t('expandSidebar')}
           title={sidebarOpen ? t('collapseSidebar') : t('expandSidebar')}
           className={cn('shrink-0 text-muted-foreground hover:text-foreground', sidebarOpen && 'md:hidden')}
@@ -89,16 +91,17 @@ export function Header({ project, sidebarOpen, onToggleSidebar, onNewChat, selec
         <Button variant="ghost" size="sm" className="min-w-0 text-sm" asChild>
           <Link
             href={project ? `/workspace?workspace_id=${encodeURIComponent(project.id)}` : '/workspace'}
-            aria-label={project ? `Back to project ${project.name}` : undefined}
+            aria-label={project ? `Back to project ${project.name}` : t('workbench')}
+            title={project?.name ?? t('workbench')}
             className="min-w-0 gap-2 px-2"
           >
             <FileSpreadsheet className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-            <span className="truncate">{project?.name ?? t('workbench')}</span>
+            <span className="hidden truncate sm:inline">{project?.name ?? t('workbench')}</span>
           </Link>
         </Button>
       </div>
 
-      <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+      <div className="flex min-w-0 items-center gap-0.5 sm:shrink-0 sm:gap-2">
         {hasStudioContent && (
           <DialogTrigger asChild>
             <Button type="button" variant="ghost" size="icon" aria-label={t('studioOpen')} title={t('studioOpen')} className="text-muted-foreground xl:hidden">

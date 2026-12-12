@@ -51,6 +51,42 @@ async def journal(journal_dsn):
 
 
 @pytest.mark.asyncio
+async def test_session_list_pages_through_postgres_checkpoints(journal):
+    from langgraph.checkpoint.base import empty_checkpoint
+    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+
+    from common.session_manager import SessionManager
+
+    saver = AsyncPostgresSaver(journal.pool)
+    await saver.setup()
+    for thread, user, status in [
+        ("report", "alice", "completed"),
+        ("draft", "alice", "completed"),
+        ("draft", "alice", "running"),
+        ("private-1", "bob", "completed"),
+        ("private-2", "bob", "completed"),
+    ]:
+        checkpoint = empty_checkpoint()
+        values = {"input": thread, "user_id": user, "status": status}
+        versions = dict.fromkeys(values, checkpoint["id"])
+        checkpoint.update(channel_values=values, channel_versions=versions)
+        await saver.aput(
+            {"configurable": {"thread_id": thread, "checkpoint_ns": ""}},
+            checkpoint,
+            {},
+            versions,
+        )
+
+    sessions = await asyncio.to_thread(
+        SessionManager(saver).list_sessions,
+        limit=1,
+        user_id_filter="alice",
+        status_filter="completed",
+    )
+    assert [session.thread_id for session in sessions] == ["report"]
+
+
+@pytest.mark.asyncio
 async def test_worker_recovers_persisted_run_after_postgres_disconnect(journal, journal_dsn):
     run = await journal.submit("alice", "request", "thread-a", {})
     async with await AsyncConnection.connect(journal_dsn, autocommit=True) as control:

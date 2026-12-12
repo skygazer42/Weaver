@@ -382,6 +382,29 @@ export function extractResearchStudio(messages: readonly Message[], locale: Loca
 
 export type ResearchStudioData = ReturnType<typeof extractResearchStudio>
 
+// Text deltas do not affect the studio until the final report can be parsed.
+// Keep one result per mounted chat, never a shared cache of past sessions.
+export function createStudioSelector() {
+  let last: { messages: readonly Message[], locale: Locale, studio: ResearchStudioData } | undefined
+  return (messages: readonly Message[], locale: Locale) => {
+    if (last && last.locale === locale) {
+      const previous = last.messages
+      if (previous === messages) return last.studio
+      const a = previous.at(-1)
+      const b = messages.at(-1)
+      if (a?.isStreaming && b?.isStreaming && a.role === 'assistant' && b.role === 'assistant'
+        && a.id === b.id && a.sources === b.sources && a.artifacts === b.artifacts
+        && a.processEvents === b.processEvents && messages.length === previous.length
+        && previous.every((message, i) => i === previous.length - 1 || message === messages[i])) {
+        return last.studio
+      }
+    }
+    const studio = extractResearchStudio(messages, locale)
+    last = { messages, locale, studio }
+    return studio
+  }
+}
+
 export function filterStudioSources(sources: readonly StudioSource[], query: string, domain = '') {
   const search = query.trim().toLowerCase()
   const selected = domain.toLowerCase()

@@ -20,6 +20,7 @@ import { ThinkingProcess } from './message/ThinkingProcess'
 import { CodeBlock } from './message/CodeBlock'
 import { CitationBadge } from './message/CitationBadge'
 import { useArtifacts } from '@/hooks/useArtifacts'
+import { useI18n } from '@/lib/i18n/i18n-context'
 import { getApiBaseUrl, getArtifactDownloadUrl } from '@/lib/api'
 
 // Lazy load MermaidBlock as it's a heavy dependency
@@ -134,10 +135,12 @@ interface MessageItemProps {
     onEdit?: (id: string, newContent: string) => void
     workspaceId?: string
     sources?: readonly StudioSource[]
-    onCitationClick?: (sourceIndex: number) => void
+    onCitationClick?: (message: Message, sourceIndex: number) => void
 }
 
 const MessageItemBase = ({ message, onEdit, workspaceId, sources: studioSources, onCitationClick }: MessageItemProps) => {
+  const { t } = useI18n()
+  const openCitation = React.useCallback((index: number) => onCitationClick?.(message, index), [message, onCitationClick])
   const isUser = (message.role || '').toLowerCase() === 'user'
   const [copied, setCopied] = useState(false)
   const [saved, setSaved] = useState(false)
@@ -329,11 +332,11 @@ const MessageItemBase = ({ message, onEdit, workspaceId, sources: studioSources,
                   "prose max-w-none break-words text-[15px] leading-7",
                   isUser && "prose-on-primary"
               )}>
-                <MarkdownContent content={displayContent} workspaceId={workspaceId} sources={message.sources?.length ? message.sources : studioSources} onCitationClick={onCitationClick} />
+                <MarkdownContent content={displayContent} workspaceId={workspaceId} sources={message.sources?.length ? message.sources : studioSources} onCitationClick={onCitationClick ? openCitation : undefined} />
 
                 {sources.length > 0 && (
                   <details open={message.runStatus === 'insufficient_evidence'} className="not-prose mt-5 overflow-hidden rounded-lg border border-border/80 bg-card text-sm text-muted-foreground shadow-xs">
-                    <summary className="cursor-pointer px-3.5 py-2.5 font-medium text-foreground transition-colors hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset">Sources ({sources.length})</summary>
+                    <summary className="cursor-pointer px-3.5 py-2.5 font-medium text-foreground transition-colors hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset">{t('studioSourceCount').replace('{count}', String(sources.length))}</summary>
                     <ol className="ml-8 list-decimal space-y-2 border-t border-border/70 py-3 pr-4 marker:text-muted-foreground">
                       {sources.map((source, index) => (
                         <li key={`${source.url}-${index}`}>

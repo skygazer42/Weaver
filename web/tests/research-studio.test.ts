@@ -7,10 +7,28 @@ import { I18nProvider } from '../lib/i18n/i18n-context'
 import { translations } from '../lib/i18n/translations'
 import {
   buildStandaloneGraphSvg, composePromptWithResearchPlan, extractReportMindMap,
-  extractResearchStudio, filterStudioSources, layoutResearchTree, resolveStudioCitation, resolveStudioTab,
+  createStudioSelector, extractResearchStudio, filterStudioSources, layoutResearchTree, resolveStudioCitation, resolveStudioTab,
   type ResearchNode, type ResearchTree, type StudioTab,
 } from '../lib/researchStudio'
 import type { Message } from '../types/chat'
+
+test('only text deltas reuse the studio layout while streaming', () => {
+  const select = createStudioSelector()
+  const prompt: Message = { role: 'user', id: 'q', content: 'Find sources' }
+  const reply: Message = { role: 'assistant', id: 'a', content: '', isStreaming: true }
+  const first = select([prompt, reply], 'en')
+  const text = { ...reply, content: '# Report\n## Findings' }
+  assert.equal(select([prompt, text], 'en'), first)
+  const cited = { ...text, sources: [{ url: 'https://example.org', title: 'Study' }] }
+  const sources = select([prompt, cited], 'en')
+  assert.equal(sources.sources.length, 1)
+  const updated = { ...cited, processEvents: [{ id: '1', timestamp: 1, type: 'quality_update', data: { total_sources: 5 } }] }
+  assert.equal(select([prompt, updated], 'en').telemetry.totalSources, 5)
+  const finished = [prompt, { ...updated, isStreaming: false }]
+  assert.deepEqual(select(finished, 'en'), extractResearchStudio(finished, 'en'))
+  assert.notEqual(select(finished, 'zh'), select(finished, 'en'))
+  assert.equal(select([], 'en').sources.length, 0)
+})
 
 const node = (id: string, parent_id: string | null, depth: number, extra: Partial<ResearchNode> = {}): ResearchNode => ({
   id, topic: `Topic ${id}`, parent_id, depth, children_ids: [], status: 'completed',

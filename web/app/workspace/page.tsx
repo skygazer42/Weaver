@@ -2,34 +2,47 @@
 
 import { useEffect, useState, type FormEvent } from 'react'
 import Link from 'next/link'
+import dynamic from 'next/dynamic'
 import Image from 'next/image'
 import logo from '@/public/logo.png'
-import { ArrowLeft, FileSpreadsheet, FolderOpen, Plus, Files, Workflow, Sun, Moon } from 'lucide-react'
+import { ArrowLeft, FileSpreadsheet, FolderOpen, Plus, Sun, Moon, Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { cn } from '@/lib/utils'
 import { getWorkspaceUrl, workspaceRequest, type Workspace } from '@/lib/workspace'
 import { ProjectWorkspace } from './project-workspace'
-import { WorkspacePanel } from './workspace-panel'
 import { useTheme } from '@/components/theme-provider'
 import { useI18n } from '@/lib/i18n/i18n-context'
+
+function LoadingPanel() {
+  const { t } = useI18n()
+  return <p role="status" className="flex items-center gap-2 py-5 text-sm text-muted-foreground">
+    <Loader2 className="size-4 animate-spin" aria-hidden="true" />{t('loadingWorkspace')}
+  </p>
+}
+
+const WorkspacePanel = dynamic(() => import('./workspace-panel').then(module => module.WorkspacePanel), {
+  loading: LoadingPanel,
+})
 
 const STORAGE_KEY = 'weaver-workspace-id'
 type WorkspaceView = 'project' | 'csv'
 
 function WorkspaceContent({ workspace, view }: { workspace: Workspace; view: WorkspaceView }) {
   const [files, setFiles] = useState(workspace.files)
+  // Keep drafts and pending analysis alive after the first visit.
+  const [csvOpened, setCsvOpened] = useState(view === 'csv')
+  if (!csvOpened && view === 'csv') setCsvOpened(true)
 
   return (
     <>
       <div hidden={view !== 'project'}>
         <ProjectWorkspace initialWorkspace={workspace} files={files} setFiles={setFiles} />
       </div>
-      <div hidden={view !== 'csv'}>
+      {csvOpened && <div hidden={view !== 'csv'}>
         <WorkspacePanel initialWorkspace={workspace} files={files} setFiles={setFiles} />
-      </div>
+      </div>}
     </>
   )
 }
@@ -114,15 +127,15 @@ export default function WorkspacePage() {
               <Sun className="h-4 w-4 dark:hidden" />
               <Moon className="hidden h-4 w-4 dark:block" />
             </Button>
-            <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void loadWorkspace()} className="gap-2">
+            {workspace && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void loadWorkspace()} className="gap-2">
               <Plus className="h-4 w-4" aria-hidden="true" />{request === 'create' ? t('creating') : t('newWorkspace')}
-            </Button>
+            </Button>}
           </div>
         </div>
       </header>
 
-      <div className="w-full max-w-[1440px] px-4 py-5 sm:px-6 sm:py-6 lg:px-8">
-        <div className="mb-4 flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
+      <div className={cn('mx-auto w-full px-4 py-5 sm:px-6 sm:py-6 lg:px-8', workspace ? 'max-w-[1440px]' : 'max-w-3xl sm:pt-16')}>
+        <div className={cn('mb-4 flex flex-col justify-between gap-4', workspace && 'lg:flex-row lg:items-center')}>
           {view === 'project' ? (
             <div className="flex items-center gap-2.5">
               <FolderOpen className="h-5 w-5 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -137,11 +150,19 @@ export default function WorkspacePage() {
               <p className="mt-1 text-sm text-muted-foreground">{t('csvWorkbenchSubtitle')}</p>
             </div>
           )}
+          {!workspace && !loading && (
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border py-4">
+              <h2 className="text-base font-medium">{t('startWorkspace')}</h2>
+              <Button type="button" disabled={busy} className="h-10 w-full gap-2 sm:w-auto" onClick={() => void loadWorkspace()}>
+                <Plus className="size-4" aria-hidden="true" />{request === 'create' ? t('creating') : t('createWorkspace')}
+              </Button>
+            </div>
+          )}
           <div className="w-full min-w-0 lg:w-auto">
             <form onSubmit={openWorkspace} className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
-              <Label htmlFor="workspace-id" className="shrink-0 text-xs text-muted-foreground">{t('openByWorkspaceId')}</Label>
-              <div className="flex min-w-0 gap-2 sm:max-w-sm">
-                <Input id="workspace-id" value={openId} onChange={(event) => setOpenId(event.target.value)} disabled={busy} className="h-9 min-w-0 font-mono tabular-nums sm:w-48" />
+              <Label htmlFor="workspace-id" className="shrink-0 text-sm">{t('openByWorkspaceId')}</Label>
+              <div className="flex min-w-0 flex-1 gap-2">
+                <Input id="workspace-id" value={openId} onChange={(event) => setOpenId(event.target.value)} disabled={busy} className={cn('h-9 min-w-0 bg-card font-mono text-base sm:text-sm', workspace && 'sm:w-48')} />
                 <Button type="submit" size="sm" variant="outline" className="h-9" disabled={busy || !openId.trim()}>{request === 'open' ? t('opening') : t('open')}</Button>
               </div>
             </form>
@@ -162,25 +183,7 @@ export default function WorkspacePage() {
             </div>
             <WorkspaceContent key={`${workspace.id}-${openedCount}`} workspace={workspace} view={view} />
           </>
-        ) : loading ? (
-          <p role="status" className="rounded-lg border border-border/80 bg-card p-5 text-sm text-muted-foreground shadow-surface">{t('loadingWorkspace')}</p>
-        ) : (
-          <Card className="max-w-2xl rounded-xl border border-border/70 bg-card shadow-surface">
-            <CardContent className="grid justify-items-start gap-4 p-6 sm:p-8">
-              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-surface-subtle text-muted-foreground">
-                <FolderOpen className="h-5 w-5" aria-hidden="true" />
-              </div>
-              <h2 className="text-lg font-semibold tracking-tight">{t('startWorkspace')}</h2>
-              <p className="text-sm text-muted-foreground">{t('startWorkspaceDesc')}</p>
-              <div className="my-1 grid w-full gap-4 border-y border-border/60 py-5 text-sm text-muted-foreground sm:grid-cols-3">
-                <div className="flex items-start gap-2"><FolderOpen className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /><span>{t('workspaceFeatureContext')}</span></div>
-                <div className="flex items-start gap-2"><Files className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /><span>{t('workspaceFeatureFiles')}</span></div>
-                <div className="flex items-start gap-2"><Workflow className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /><span>{t('workspaceFeatureWorkflows')}</span></div>
-              </div>
-              <Button type="button" disabled={busy} onClick={() => void loadWorkspace()}>{request === 'create' ? t('creating') : t('createWorkspace')}</Button>
-            </CardContent>
-          </Card>
-        )}
+        ) : loading ? <LoadingPanel /> : null}
       </div>
     </main>
   )

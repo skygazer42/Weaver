@@ -6,12 +6,18 @@ import logo from '@/public/logo.png'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { useI18n } from '@/lib/i18n/i18n-context'
-import { Plus, Compass, LayoutGrid, FolderOpen, MessageSquare, PanelLeft, Trash2, Pin, PinOff, type LucideIcon } from 'lucide-react'
+import { Plus, Compass, LayoutGrid, FolderOpen, MessageSquare, PanelLeft, Search, Trash2, Pin, PinOff, ChevronDown, type LucideIcon } from 'lucide-react'
+import { Input } from '@/components/ui/input'
 import { ChatSession } from '@/types/chat'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { Dialog, DialogOverlay, DialogPortal, DialogTitle } from '@/components/ui/dialog'
+import { Content as DrawerContent } from '@radix-ui/react-dialog'
+
+const historyPageSize = 40
 
 interface SidebarProps {
   isOpen: boolean
+  mobile: boolean
   onToggle: () => void
   onNewChat: () => void
   onSelectChat: (id: string) => void
@@ -29,6 +35,7 @@ interface SidebarProps {
 
 export function Sidebar({ 
     isOpen, 
+    mobile,
     onToggle, 
     onNewChat, 
     onSelectChat, 
@@ -45,8 +52,17 @@ export function Sidebar({
   const [deleteId, setDeleteId] = useState<string | null>(null)
   const [showClearConfirm, setShowClearConfirm] = useState(false)
   
-  const pinnedItems = useMemo(() => history.filter(s => s.isPinned), [history])
-  const unpinnedItems = useMemo(() => history.filter(s => !s.isPinned), [history])
+  const [query, setQuery] = useState('')
+  const [limit, setLimit] = useState(historyPageSize)
+  const matches = useMemo(() => {
+    const term = query.trim().toLowerCase()
+    if (!term) return history
+    return history.filter(item => item.title.toLowerCase().includes(term)
+      || item.tags?.some(tag => tag.toLowerCase().includes(term)))
+  }, [history, query])
+  const page = useMemo(() => matches.slice(0, limit), [matches, limit])
+  const pinnedItems = useMemo(() => page.filter(s => s.isPinned), [page])
+  const unpinnedItems = useMemo(() => page.filter(s => !s.isPinned), [page])
 
   const groupedHistory = useMemo(() => {
     const groups: Record<string, typeof history> = {}
@@ -70,7 +86,7 @@ export function Sidebar({
 
   const groupOrder: Array<'today' | 'yesterday' | 'previous7Days' | 'older'> = ['today', 'yesterday', 'previous7Days', 'older']
 
-  return (
+  const confirmations = (
     <>
       <ConfirmDialog 
         open={!!deleteId} 
@@ -94,24 +110,11 @@ export function Sidebar({
         variant="destructive"
       />
 
-      {/* Mobile Overlay */}
-      <div 
-        className={cn(
-          "fixed inset-0 z-40 bg-foreground/20 backdrop-blur-[2px] transition-opacity duration-200 dark:bg-black/60 md:hidden",
-          isOpen ? "opacity-100" : "opacity-0 pointer-events-none"
-        )}
-        onClick={onToggle}
-      />
+    </>
+  )
 
-      {/* Sidebar Container */}
-      <div
-        inert={!isOpen}
-        className={cn(
-          "fixed inset-y-0 left-0 z-50 flex shrink-0 flex-col border-r border-border/80 bg-surface-subtle transition-[width,transform] duration-200 ease-out md:relative",
-          isOpen ? "w-[260px] translate-x-0" : "-translate-x-full w-0 md:translate-x-0 md:w-0 md:border-r-0 overflow-hidden"
-        )}
-      >
-        <div className="flex h-full w-[260px] flex-col gap-3 p-3 pt-0">
+  const content = (
+        <nav aria-label={t('workspace')} className="flex h-full w-[min(20rem,88vw)] flex-col gap-3 bg-surface-subtle p-3 pt-0 md:w-[260px]">
           
           {/* Sidebar Header */}
           <div className="-mx-3 flex h-14 shrink-0 items-center justify-between border-b border-border/80 px-4">
@@ -164,6 +167,16 @@ export function Sidebar({
                   <div className="px-3 py-2 text-xs text-muted-foreground">{t('noRecentChats')}</div>
               ) : (
                   <div className="space-y-4">
+                      <div className="relative">
+                        <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                        <Input type="search" value={query} aria-label={t('searchHistory')} placeholder={t('searchHistory')}
+                          className="h-10 bg-card pl-9 text-base md:h-9 md:text-sm"
+                          onChange={event => {
+                            setQuery(event.target.value)
+                            setLimit(historyPageSize)
+                          }} />
+                      </div>
+                      {!matches.length && <p role="status" className="px-3 text-sm text-muted-foreground">{t('noMatchingChats')}</p>}
                       {/* Pinned Section */}
                       {pinnedItems.length > 0 && (
                           <div className="space-y-1">
@@ -206,13 +219,41 @@ export function Sidebar({
                               </div>
                           )
                       })}
+                      {matches.length > limit && (
+                        <Button type="button" variant="ghost" size="sm" className="w-full gap-2" onClick={() => setLimit(limit + historyPageSize)}>
+                          <ChevronDown aria-hidden="true" className="size-4" />{t('moreChats')}
+                        </Button>
+                      )}
                   </div>
               )}
           </div>
 
-          {/* Bottom Actions - Removed Settings and Clear History as requested */}
+        </nav>
+  )
+
+  return (
+    <>
+      {confirmations}
+      {mobile ? (
+        <Dialog open={isOpen} onOpenChange={open => { if (!open) onToggle() }}>
+          <DialogPortal>
+            <DialogOverlay />
+            <DrawerContent aria-describedby={undefined}
+              onCloseAutoFocus={event => {
+                event.preventDefault()
+                document.getElementById('sidebar-trigger')?.focus()
+              }}
+              className="fixed inset-y-0 left-0 z-50 border-r border-border shadow-elevated motion-safe:data-[state=open]:animate-in motion-safe:data-[state=open]:slide-in-from-left motion-safe:data-[state=closed]:animate-out motion-safe:data-[state=closed]:slide-out-to-left">
+              <DialogTitle className="sr-only">{t('workspace')}</DialogTitle>
+              {content}
+            </DrawerContent>
+          </DialogPortal>
+        </Dialog>
+      ) : (
+        <div inert={!isOpen} className={cn('shrink-0 overflow-hidden border-border/80 transition-[width] duration-200', isOpen ? 'w-[260px] border-r' : 'w-0')}>
+          {content}
         </div>
-      </div>
+      )}
     </>
   )
 }
@@ -230,6 +271,8 @@ function SidebarChatItem({
     onDelete: (id: string) => void,
     onTogglePin: (id: string) => void
 }) {
+    const { t } = useI18n()
+    const pinLabel = t(item.isPinned ? 'unpin' : 'pin')
     return (
         <div className={cn("group relative rounded-md", active && "bg-card shadow-xs")}>
             {active && <span aria-hidden="true" className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-primary" />}
@@ -240,7 +283,7 @@ function SidebarChatItem({
                 title={item.title}
                 onClick={() => onSelect(item.id)}
                 className={cn(
-                    "flex w-full items-center gap-2.5 rounded-md px-3 py-2 pr-16 text-left text-sm transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset",
+                    "flex w-full items-center gap-2.5 rounded-md px-3 py-3 pr-20 text-left text-sm transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset md:py-2 md:pr-16",
                     active ? "font-medium text-foreground" : "text-muted-foreground"
                 )}
             >
@@ -250,13 +293,14 @@ function SidebarChatItem({
             <div className="absolute right-1 top-1/2 flex -translate-y-1/2 items-center rounded-md bg-surface-subtle opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
                 <button 
                     type="button"
-                    aria-label={`${item.isPinned ? 'Unpin' : 'Pin'} ${item.title}`}
+                    aria-label={`${pinLabel} ${item.title}`}
+                    title={pinLabel}
                     onClick={(e) => {
                         e.stopPropagation()
                         onTogglePin(item.id)
                     }}
                     className={cn(
-                        "flex h-7 w-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                        "flex size-9 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 md:size-7",
                         item.isPinned && "text-primary"
                     )}
                 >
@@ -264,12 +308,13 @@ function SidebarChatItem({
                 </button>
                 <button 
                     type="button"
-                    aria-label={`Delete ${item.title}`}
+                    aria-label={`${t('delete')} ${item.title}`}
+                    title={t('delete')}
                     onClick={(e) => {
                         e.stopPropagation()
                         onDelete(item.id)
                     }}
-                    className="flex h-7 w-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-destructive-surface hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                    className="flex size-9 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-destructive-surface hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 md:size-7"
                 >
                     <Trash2 className="h-3.5 w-3.5" />
                 </button>

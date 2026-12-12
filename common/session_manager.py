@@ -6,10 +6,13 @@ Wraps the LangGraph checkpointer for persistence and recovery.
 """
 
 import logging
+from collections.abc import Iterator
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
+
+from langgraph.checkpoint.memory import MemorySaver
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +113,38 @@ class SessionManager:
         """
         self.checkpointer = checkpointer
 
+    def _session_checkpoints(self, page_size: int) -> Iterator[Any]:
+        saver = self.checkpointer
+        if isinstance(saver, MemorySaver):
+            # Snapshot only the IDs. Reading a checkpoint can yield to other writers.
+            for thread_id in tuple(saver.storage):
+                checkpoint = saver.get_tuple({"configurable": {"thread_id": thread_id}})
+                if checkpoint is not None:
+                    yield checkpoint
+        elif hasattr(saver, "list"):
+            # Postgres fetches a whole page before yielding. Continue only when
+            # duplicates or filters leave the caller short of distinct sessions.
+            before = None
+            page = saver.list(None, limit=page_size)
+            while True:
+                count = 0
+                for checkpoint in page:
+                    count += 1
+                    yield checkpoint
+                if count < page_size:
+                    return
+                cursor = getattr(checkpoint, "config", None)
+                if not cursor or cursor == before:
+                    return
+                if not cursor.get("configurable", {}).get("checkpoint_id"):
+                    return
+                before = cursor
+                page = saver.list(None, limit=page_size, before=before)
+        elif hasattr(saver, "storage"):
+            yield from saver.storage.items()
+        else:
+            logger.warning("Checkpointer does not support listing")
+
     def list_sessions(
         self,
         limit: int = 50,
@@ -126,40 +161,28 @@ class SessionManager:
         Returns:
             List of SessionInfo objects
         """
+        if limit <= 0:
+            return []
         sessions = []
 
         try:
-            # Get all thread IDs from checkpointer
-            # Note: This implementation depends on the checkpointer type
-            if hasattr(self.checkpointer, "list"):
-                # Postgres checkpointer with list method
-                checkpoints = list(self.checkpointer.list({"configurable": {}}))
-            elif hasattr(self.checkpointer, "storage"):
-                # Memory checkpointer
-                checkpoints = []
-                for config, checkpoint in self.checkpointer.storage.items():
-                    checkpoints.append({"config": config, "checkpoint": checkpoint})
-            else:
-                logger.warning("Checkpointer does not support listing")
-                return []
-
             seen_threads = set()
-
-            for cp_info in checkpoints[:limit * 2]:  # Get extra to account for duplicates
+            for cp_info in self._session_checkpoints(page_size=min(limit * 2, 100)):
                 try:
                     if isinstance(cp_info, tuple):
-                        config, checkpoint = cp_info
+                        # LangGraph CheckpointTuple also contains metadata and writes.
+                        config, checkpoint = cp_info[:2]
                     else:
                         config = cp_info.get("config", {})
                         checkpoint = cp_info.get("checkpoint", cp_info)
 
-                    thread_id = None
-                    if isinstance(config, dict):
-                        thread_id = config.get("configurable", {}).get("thread_id")
-                    elif hasattr(config, "configurable"):
-                        thread_id = config.configurable.get("thread_id")
-
-                    if not thread_id or thread_id in seen_threads:
+                    configurable = (
+                        config.get("configurable", {})
+                        if isinstance(config, dict)
+                        else config.configurable
+                    )
+                    thread_id = configurable.get("thread_id")
+                    if not thread_id or configurable.get("checkpoint_ns") or thread_id in seen_threads:
                         continue
 
                     seen_threads.add(thread_id)
@@ -176,7 +199,7 @@ class SessionManager:
                         if not isinstance(owner, str) or owner.strip() != user_id_filter:
                             continue
 
-                    session_info = self._build_session_info(thread_id, state, checkpoint)
+                    session_info = self._build_session_info(thread_id, state, cp_info)
 
                     # Apply status filter
                     if status_filter and session_info.status != status_filter:

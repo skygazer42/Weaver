@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useRef, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import React, { useCallback, useRef, useEffect, useState, useSyncExternalStore } from 'react'
 import { Virtuoso, VirtuosoHandle } from 'react-virtuoso'
 import { MessageItem } from './MessageItem'
 import { ResearchStudioPanel, ResearchStudioRail } from './ResearchStudioPanel'
@@ -21,28 +21,33 @@ import { useStoredPreference } from '@/hooks/useStoredPreference'
 import { usePublicModels } from '@/hooks/usePublicModels'
 import { cancelRun, useChatStream } from '@/hooks/useChatStream'
 import { filesToImageAttachments } from '@/lib/file-utils'
-import { composePromptWithResearchPlan, extractResearchStudio, resolveStudioCitation, resolveStudioTab, type BrowserDockMode, type StudioTab } from '@/lib/researchStudio'
+import { composePromptWithResearchPlan, createStudioSelector, resolveStudioCitation, resolveStudioTab, type BrowserDockMode, type StudioTab } from '@/lib/researchStudio'
 import type { Workspace } from '@/lib/workspace'
 import { Discover } from '@/components/views/Discover'
 import { Library } from '@/components/views/Library'
 import { SettingsDialog } from '@/components/settings/SettingsDialog'
 import { FloatingBrowserViewer } from './BrowserViewer'
 
-const studioDesktopQuery = '(min-width: 1280px)'
-function subscribeToStudioViewport(notify: () => void) {
-  const media = window.matchMedia(studioDesktopQuery)
-  media.addEventListener('change', notify)
-  return () => media.removeEventListener('change', notify)
+function useViewport(query: string) {
+  const subscribe = useCallback((notify: () => void) => {
+    const media = window.matchMedia(query)
+    media.addEventListener('change', notify)
+    return () => media.removeEventListener('change', notify)
+  }, [query])
+  return useSyncExternalStore(subscribe, () => window.matchMedia(query).matches, () => false)
 }
-const isDesktopStudioViewport = () => window.matchMedia(studioDesktopQuery).matches
-const isServerStudioViewport = () => false
 
 export function Chat({ project }: { project?: Pick<Workspace, 'id' | 'name'> }) {
   const { t, language } = useI18n()
   const workspaceId = project?.id
   const initialMode = project ? 'agent' : ''
   // UI State
-  const [sidebarOpen, setSidebarOpen] = useState(true)
+  const hasSidebarSpace = useViewport('(min-width: 768px)')
+  const [desktopSidebar, setDesktopSidebar] = useState(true)
+  const [mobileSidebar, setMobileSidebar] = useState(false)
+  const sidebarOpen = hasSidebarSpace ? desktopSidebar : mobileSidebar
+  const setSidebarOpen = hasSidebarSpace ? setDesktopSidebar : setMobileSidebar
+  if (hasSidebarSpace && mobileSidebar) setMobileSidebar(false)
   const [composerFocusSignal, setComposerFocusSignal] = useState(0)
   const [selectedModel, setSelectedModel] = useStoredPreference(STORAGE_KEYS.MODEL, DEFAULT_MODEL)
   const [reasoningModel, setReasoningModel] = useStoredPreference(STORAGE_KEYS.REASONING_MODEL, '')
@@ -52,7 +57,7 @@ export function Chat({ project }: { project?: Pick<Workspace, 'id' | 'name'> }) 
   const [showMobileStudio, setShowMobileStudio] = useState(false)
   const [isStudioOpen, setIsStudioOpen] = useState(true)
   const [studioTabs, setStudioTabs] = useState<Record<string, StudioTab>>({})
-  const isDesktop = useSyncExternalStore(subscribeToStudioViewport, isDesktopStudioViewport, isServerStudioViewport)
+  const isDesktop = useViewport('(min-width: 1280px)')
   if (isDesktop && showMobileStudio) setShowMobileStudio(false)
   const [showSettings, setShowSettings] = useState(false)
   const [settingsSection, setSettingsSection] = useState<'general' | 'mcp'>('general')
@@ -145,7 +150,8 @@ export function Chat({ project }: { project?: Pick<Workspace, 'id' | 'name'> }) 
   }, [restoredSession, resumeRun, saveToHistory])
 
   const runStatus = messages.at(-1)?.runStatus
-  const studio = useMemo(() => extractResearchStudio(messages, language), [messages, language])
+  const [selectStudio] = useState(createStudioSelector)
+  const studio = selectStudio(messages, language)
   const hasTree = Boolean(studio.tree || studio.mindMap)
   const hasArtifacts = studio.artifacts.length > 0
   const hasSources = studio.sources.length > 0 || studio.media.length > 0
@@ -154,12 +160,14 @@ export function Chat({ project }: { project?: Pick<Workspace, 'id' | 'name'> }) 
   const savedTab = studioTabs[studioSession]
   const activeTab = resolveStudioTab({ hasTree, hasArtifacts, hasSources, isResearchActive: studio.isResearchActive },
     savedTab === 'live' && !threadId ? undefined : savedTab)
-  const onStudioTabChange = (tab: StudioTab) => setStudioTabs(previous => ({ ...previous, [studioSession]: tab }))
-  const openStudioTab = (tab: StudioTab) => {
+  const onStudioTabChange = useCallback((tab: StudioTab) => {
+    setStudioTabs(previous => ({ ...previous, [studioSession]: tab }))
+  }, [studioSession])
+  const openStudioTab = useCallback((tab: StudioTab) => {
     onStudioTabChange(tab)
     if (isDesktop) setIsStudioOpen(true)
     else setShowMobileStudio(true)
-  }
+  }, [isDesktop, onStudioTabChange])
   const dockBrowser = () => {
     setBrowserDockMode('docked')
     setShowBrowserViewer(false)
@@ -181,12 +189,12 @@ export function Chat({ project }: { project?: Pick<Workspace, 'id' | 'name'> }) 
     onDock: dockBrowser, onUndock: undockBrowser,
     citation: activeTab === 'sources' && citation?.session === studioSession ? citation : undefined,
   }
-  function openCitation(message: Message, index: number) {
+  const openCitation = useCallback((message: Message, index: number) => {
     const source = resolveStudioCitation(index, message.sources, studio.sources)
     if (!source) return
     setCitation({ session: studioSession, index: source.index })
     openStudioTab('sources')
-  }
+  }, [openStudioTab, studio.sources, studioSession])
   function resetResearchPlan() {
     setResearchPlan([])
     setPlanReset(value => value + 1)
@@ -196,7 +204,7 @@ export function Chat({ project }: { project?: Pick<Workspace, 'id' | 'name'> }) 
     'mx-auto w-full transition-[max-width] duration-200 ease-out motion-reduce:transition-none',
     isWideLayout ? 'max-w-4xl' : 'max-w-3xl'
   )
-  const activeRun = currentSessionId ? StorageService.getRun(currentSessionId, workspaceId) : null
+  const activeRun = currentSessionId && !isLoading ? StorageService.getRun(currentSessionId, workspaceId) : null
   const approvalPrompts = pendingInterrupt?.prompts ?? (pendingInterrupt ? [pendingInterrupt] : [])
 
   // Auto-save messages when they update during streaming or after approval
@@ -210,6 +218,7 @@ export function Chat({ project }: { project?: Pick<Workspace, 'id' | 'name'> }) 
   // but we can add specific triggers if needed.
 
   const handleNewChat = () => {
+      setMobileSidebar(false)
       detachChat()
       submissionRef.current = null
       
@@ -256,6 +265,7 @@ export function Chat({ project }: { project?: Pick<Workspace, 'id' | 'name'> }) 
   }
 
   const handleChatSelect = (id: string) => {
+    setMobileSidebar(false)
     detachChat()
     submissionRef.current = null
     // Save current chat if not empty
@@ -372,7 +382,7 @@ export function Chat({ project }: { project?: Pick<Workspace, 'id' | 'name'> }) 
     }
     window.addEventListener('keydown', handleGlobalKeyDown)
     return () => window.removeEventListener('keydown', handleGlobalKeyDown)
-  }, [])
+  }, [setSidebarOpen])
 
   const handleStarterClick = (text: string, mode: string) => {
       setInput(text)
@@ -424,8 +434,10 @@ export function Chat({ project }: { project?: Pick<Workspace, 'id' | 'name'> }) 
                 className="scrollbar-thin scrollbar-thumb-muted/20"
                 itemContent={(index, message) => (
                     <div className={cn(columnWidthClass, 'px-4 sm:px-6')}>
-                        <MessageItem key={message.id} message={message} onEdit={handleEditMessage} workspaceId={workspaceId}
-                          sources={studio.sources} onCitationClick={message.role === 'assistant' ? index => openCitation(message, index) : undefined} />
+                        <MessageItem key={message.id} message={message} workspaceId={workspaceId}
+                          onEdit={message.role === 'user' ? handleEditMessage : undefined}
+                          sources={message.sources?.length ? undefined : studio.sources}
+                          onCitationClick={message.role === 'assistant' ? openCitation : undefined} />
                     </div>
                 )}
             />
@@ -440,6 +452,7 @@ export function Chat({ project }: { project?: Pick<Workspace, 'id' | 'name'> }) 
       {/* Sidebar */}
       <Sidebar 
         isOpen={sidebarOpen} 
+        mobile={!hasSidebarSpace}
         onToggle={() => setSidebarOpen(!sidebarOpen)}
         onNewChat={handleNewChat}
         onSelectChat={handleChatSelect}
@@ -450,7 +463,7 @@ export function Chat({ project }: { project?: Pick<Workspace, 'id' | 'name'> }) 
         onOpenSettings={() => { setSettingsSection('general'); setShowSettings(true) }}
         activeView={currentView}
         activeSessionId={currentSessionId}
-        onViewChange={setCurrentView}
+        onViewChange={view => { setCurrentView(view); setMobileSidebar(false) }}
         history={history}
         isLoading={isHistoryLoading}
       />

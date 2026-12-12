@@ -1,14 +1,15 @@
 'use client'
 
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUpRight, BookOpen, Images, Search } from 'lucide-react'
+import { ArrowUpRight, BookOpen, Images, Search, X } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { useI18n } from '@/lib/i18n/i18n-context'
 import { filterStudioSources, type StudioDomain, type StudioMediaItem, type StudioSource } from '@/lib/researchStudio'
 import { cn } from '@/lib/utils'
 
-export function SourcesPanelView({ sources, domains, media = [], citation }: {
+export const SourcesPanelView = React.memo(function SourcesPanelView({ sources, domains, media = [], citation }: {
   sources: StudioSource[]
   domains: StudioDomain[]
   media?: StudioMediaItem[]
@@ -43,11 +44,6 @@ export function SourcesPanelView({ sources, domains, media = [], citation }: {
     return item.title || t('studioVisualItem').replace('{count}', String(index + 1))
   }
 
-  const options = [{ domain: '', count: sources.length }, ...domains.slice(0, 3)]
-  if (domain && !options.some(option => option.domain === domain)) {
-    options.push(domains.find(option => option.domain === domain) ?? { domain, count: 0 })
-  }
-
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="shrink-0 space-y-3 border-b border-border bg-card px-3.5 pb-3 pt-3.5">
@@ -58,26 +54,30 @@ export function SourcesPanelView({ sources, domains, media = [], citation }: {
             results.current?.scrollTo(0, 0)
           }} placeholder={t('studioSearchSources')} aria-label={t('studioSearchSources')} className="h-10 pl-9 text-base xl:text-sm" />
         </div>
-        <div role="group" aria-label={t('studioFilterDomains')} className="flex gap-1.5 overflow-x-auto pb-1">
-          {options.map(option => (
-            <button
-              key={option.domain}
-              type="button"
-              title={option.domain || undefined}
-              aria-pressed={domain === option.domain}
+        <div className="flex items-center gap-2">
+          <select aria-label={t('studioFilterDomains')} title={domain || t('studioFilterDomains')} value={domain}
+            onChange={event => {
+              setDomain(event.target.value)
+              results.current?.scrollTo(0, 0)
+            }}
+            className="h-9 min-w-0 flex-1 truncate rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            <option value="">{t('studioFilterDomains')} · {t('studioAllDomains')}</option>
+            {domains.map(item => <option key={item.domain} value={item.domain}>{item.domain} ({item.count})</option>)}
+            {domain && !domains.some(item => item.domain === domain) && <option value={domain}>{domain} (0)</option>}
+          </select>
+          <span role="status" className="shrink-0 text-xs tabular-nums text-muted-foreground">
+            {t('studioSourceCount').replace('{count}', String(filtered.length))}
+          </span>
+          {(query || domain) && (
+            <Button type="button" size="icon" variant="ghost" aria-label={t('clearFilters')} title={t('clearFilters')}
               onClick={() => {
-                setDomain(option.domain)
+                setQuery('')
+                setDomain('')
                 results.current?.scrollTo(0, 0)
-              }}
-              className={cn(
-                'flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
-                domain === option.domain ? 'border-primary/25 bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:bg-accent hover:text-foreground'
-              )}
-            >
-              {option.domain || t('studioAllDomains')}
-              <span className="tabular-nums">{option.count}</span>
-            </button>
-          ))}
+              }}>
+              <X aria-hidden="true" className="size-4" />
+            </Button>
+          )}
         </div>
       </div>
       {media.length > 0 && (
@@ -96,19 +96,17 @@ export function SourcesPanelView({ sources, domains, media = [], citation }: {
           </div>
         </section>
       )}
-      <p role="status" className="sr-only">{t('studioSourceCount').replace('{count}', String(filtered.length))}</p>
       {filtered.length > 0 ? (
-        <ol ref={results} className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain p-3.5">
+        <ol ref={results} className="min-h-0 flex-1 divide-y divide-border/70 overflow-y-auto overscroll-contain bg-card px-2 py-1">
           {filtered.map(source => (
             <li key={source.index} data-source-index={source.index}>
               <a href={source.url} target="_blank" rel="noopener noreferrer" data-highlighted={highlight === source.index || undefined}
-                className={cn('group flex min-w-0 items-start gap-2.5 rounded-lg border border-border bg-card p-3 transition-colors hover:border-primary/50 hover:bg-accent/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+                className={cn('group flex min-w-0 items-start gap-2.5 rounded-md border border-transparent p-3 transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
                   highlight === source.index && 'border-primary bg-primary/[0.04] ring-2 ring-primary/45 motion-safe:animate-[studio-citation_2.5s_ease-out]')}>
                 <span className="min-w-8 shrink-0 rounded-sm bg-primary/10 px-1 py-0.5 text-center font-mono text-[11px] font-medium leading-4 tabular-nums text-primary">[{source.index}]</span>
                 <span className="min-w-0 flex-1 space-y-1">
-                  <span className="block truncate text-[11px] font-medium leading-4 text-muted-foreground">{source.domain}</span>
                   <span className="line-clamp-2 break-words text-sm font-medium leading-5 text-foreground">{source.title || source.url}</span>
-                  <span className="block truncate text-xs leading-4 text-muted-foreground">{source.url}</span>
+                  <span className="block truncate text-xs leading-4 text-muted-foreground" title={source.url}>{source.domain}</span>
                 </span>
                 <ArrowUpRight aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground group-hover:text-primary" />
               </a>
@@ -133,4 +131,4 @@ export function SourcesPanelView({ sources, domains, media = [], citation }: {
       </Dialog>
     </div>
   )
-}
+})

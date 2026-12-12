@@ -152,7 +152,7 @@ export function useChatStream({ selectedModel, reasoningModel, searchMode, works
         throw new Error('No reader available')
       }
 
-      let assistantMessage: Message = {
+      const assistantMessage: Message = {
         id: 'assistant-' + (run?.id || Date.now()),
         role: 'assistant',
         content: '',
@@ -206,9 +206,11 @@ export function useChatStream({ selectedModel, reasoningModel, searchMode, works
       }
 
       const syncAssistantMessage = () => {
-        setMessages((prev) =>
-          prev.map((msg) => (msg.id === assistantMessage.id ? { ...assistantMessage } : msg))
-        )
+        const snapshot = { ...assistantMessage }
+        setMessages(prev => {
+          if (prev.at(-1)?.id !== snapshot.id) return prev
+          return [...baseMessages, snapshot]
+        })
       }
 
       const streamState = createLegacyChatStreamState()
@@ -222,11 +224,13 @@ export function useChatStream({ selectedModel, reasoningModel, searchMode, works
         const chunk = done ? decoder.decode() : decoder.decode(value, { stream: true })
         const events = consumeChunk(streamState, chunk, { flush: done })
 
+        let changed = false
         for (const data of events) {
           if (run && data.id !== undefined) {
             if (data.id <= (run.lastEventId ?? 0)) continue
             run.lastEventId = data.id
           }
+          changed = true
           if (data.type === 'run_status') {
             const status = data.data?.status as RunStatus
             if (!Object.hasOwn(RUN_STATUS_LABELS, status)) continue
@@ -238,17 +242,13 @@ export function useChatStream({ selectedModel, reasoningModel, searchMode, works
               if (run) delete run.interrupt
               setPendingInterrupt(null)
             }
-            syncAssistantMessage()
           } else if (data.type === 'status') {
             setCurrentStatus(data.data.text)
             pushProcessEvent('status', data.data)
-            syncAssistantMessage()
           } else if (data.type === 'text') {
             assistantMessage.content += data.data.content
-            syncAssistantMessage()
           } else if (data.type === 'message') {
             assistantMessage.content = data.data.content
-            syncAssistantMessage()
           } else if (data.type === 'interrupt') {
             interrupted = true
             if (run) run.interrupt = data.data
@@ -256,7 +256,6 @@ export function useChatStream({ selectedModel, reasoningModel, searchMode, works
             assistantMessage.isStreaming = false
             if (run) assistantMessage.runStatus = 'awaiting_approval'
             pushProcessEvent('interrupt', data.data)
-            syncAssistantMessage()
             if (!run) break
           } else if (data.type === 'tool') {
             const toolCallId =
@@ -288,7 +287,6 @@ export function useChatStream({ selectedModel, reasoningModel, searchMode, works
             }
 
             pushProcessEvent('tool', data.data)
-            syncAssistantMessage()
           } else if (data.type === 'search') {
             searchCount += 1
             const query = String(data.data?.query || '').trim()
@@ -306,7 +304,6 @@ export function useChatStream({ selectedModel, reasoningModel, searchMode, works
             }
 
             pushProcessEvent('search', data.data)
-            syncAssistantMessage()
           } else if (data.type === 'research_node_start') {
             const nodeId = String(data.data?.node_id || data.data?.nodeId || '').trim()
             const epoch = data.data?.epoch
@@ -320,7 +317,6 @@ export function useChatStream({ selectedModel, reasoningModel, searchMode, works
               setAutoStatus(`研究节点开始：${nodeId}`)
             }
             pushProcessEvent('research_node_start', data.data)
-            syncAssistantMessage()
           } else if (data.type === 'research_node_complete') {
             const nodeId = String(data.data?.node_id || data.data?.nodeId || '').trim()
             const epoch = data.data?.epoch
@@ -334,7 +330,6 @@ export function useChatStream({ selectedModel, reasoningModel, searchMode, works
               }
             }
             pushProcessEvent('research_node_complete', data.data)
-            syncAssistantMessage()
           } else if (data.type === 'quality_update') {
             const score =
               typeof data.data?.query_coverage_score === 'number'
@@ -347,10 +342,8 @@ export function useChatStream({ selectedModel, reasoningModel, searchMode, works
               setAutoStatus(`质量评估：覆盖度 ${pct.toFixed(0)}%`)
             }
             pushProcessEvent('quality_update', data.data)
-            syncAssistantMessage()
           } else if (data.type === 'research_tree_update') {
             pushProcessEvent('research_tree_update', data.data)
-            syncAssistantMessage()
           } else if (
             [
               'thinking',
@@ -362,16 +355,13 @@ export function useChatStream({ selectedModel, reasoningModel, searchMode, works
             ].includes(data.type)
           ) {
             pushProcessEvent(data.type, data.data)
-            syncAssistantMessage()
           } else if (data.type === 'sources') {
             const items = (data.data?.items || []) as MessageSource[]
             assistantMessage.sources = items
-            syncAssistantMessage()
           } else if (data.type === 'completion') {
             assistantMessage.content = data.data.content
             assistantMessage.isStreaming = false
             assistantMessage.completedAt = Date.now()
-            syncAssistantMessage()
           } else if (data.type === 'done') {
             if (!receivedRunStatus && !interrupted) {
               terminal = true
@@ -382,7 +372,6 @@ export function useChatStream({ selectedModel, reasoningModel, searchMode, works
             assistantMessage.isStreaming = false
             if (!assistantMessage.completedAt) assistantMessage.completedAt = Date.now()
             pushProcessEvent('done', data.data)
-            syncAssistantMessage()
           } else if (data.type === 'cancelled') {
             if (!receivedRunStatus) {
               terminal = true
@@ -393,7 +382,6 @@ export function useChatStream({ selectedModel, reasoningModel, searchMode, works
             assistantMessage.isStreaming = false
             assistantMessage.completedAt = Date.now()
             pushProcessEvent('cancelled', data.data)
-            syncAssistantMessage()
           } else if (data.type === 'error') {
             if (!receivedRunStatus) {
               terminal = true
@@ -404,18 +392,18 @@ export function useChatStream({ selectedModel, reasoningModel, searchMode, works
             assistantMessage.isStreaming = false
             assistantMessage.completedAt = Date.now()
             pushProcessEvent('error', data.data)
-            syncAssistantMessage()
           } else if (data.type === 'artifact') {
             const newArtifact = data.data as Artifact
             const artifacts = assistantMessage.artifacts ?? []
             if (!artifacts.some(({ id }) => id === newArtifact.id)) {
               assistantMessage.artifacts = [...artifacts, newArtifact]
-              syncAssistantMessage()
             }
           }
         }
 
-        if (run && connection && events.length > 0) {
+        // Publish once per read, after applying all events in wire order.
+        if (changed) syncAssistantMessage()
+        if (run && connection && changed) {
           run.assistant = assistantMessage
           StorageService.saveRunSnapshot(connection.sessionId, run, workspaceId)
         }

@@ -515,6 +515,62 @@ class ChatBrowserTests(unittest.TestCase):
         expect(dialog).to_have_count(0)
         self.assertEqual(self.fixture.mcp_config["servers"], {})
 
+    def test_mobile_history_search_reaches_older_chats_and_restores_focus(self):
+        page = self.page
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.evaluate("""() => {
+            const now = Date.now()
+            localStorage.setItem('weaver-history', JSON.stringify(Array.from({length: 60}, (_, i) => ({
+                id: String(i), title: 'Research ' + i, updatedAt: now - i, tags: i === 59 ? ['archive'] : []
+            }))))
+            localStorage.setItem('session_59', JSON.stringify([
+                {id: 'q', role: 'user', content: 'Reopened study'}
+            ]))
+        }""")
+        page.reload(wait_until="domcontentloaded")
+        trigger = page.get_by_role("button", name="Expand sidebar")
+        expect(trigger).to_have_attribute("aria-expanded", "false")
+        expect(self.input).to_be_in_viewport()
+        trigger.click()
+        drawer = page.get_by_role("dialog", name="Workspace")
+        expect(drawer).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(trigger).to_be_focused()
+        trigger.click()
+        older = drawer.get_by_role("button", name="Research 59", exact=True)
+        expect(older).to_have_count(0)
+        search = drawer.get_by_role("searchbox", name="Search conversations")
+        search.fill("missing study")
+        expect(drawer.get_by_role("status")).to_have_text("No matching conversations")
+        search.fill("ARCHIVE")
+        older.click()
+        expect(drawer).to_be_hidden()
+        expect(page.get_by_text("Reopened study", exact=True)).to_be_visible()
+        self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+
+    def test_sources_include_every_domain_and_clear_combined_filters(self):
+        page = self.page
+        page.evaluate("""() => {
+            localStorage.setItem('weaver-history', JSON.stringify([{ id: 'a', title: 'Evidence' }]))
+            localStorage.setItem('session_a', JSON.stringify([{
+                id: 'm', role: 'assistant', content: 'Analysis [1]',
+                sources: Array.from({length: 7}, (_, i) => ({
+                    url: 'https://data' + i + '.example.org', title: 'Report ' + i
+                }))
+            }]))
+        }""")
+        page.reload(wait_until="domcontentloaded")
+        page.get_by_role("button", name="Evidence", exact=True).click()
+        domain = page.get_by_role("combobox", name="Filter sources by domain")
+        domain.select_option("data6.example.org")
+        expect(page.locator("[data-source-index]")).to_have_count(1)
+        expect(page.locator('[data-source-index="7"]')).to_contain_text("Report 6")
+        page.get_by_role("searchbox", name="Search by title, domain, or URL").fill("Report 1")
+        expect(page.get_by_text("No sources match these filters.")).to_be_visible()
+        page.get_by_role("button", name="Clear filters").click()
+        expect(domain).to_have_value("")
+        expect(page.locator("[data-source-index]")).to_have_count(7)
+
     def test_agent_history_survives_reload_and_reopen(self):
         self.choose_agent()
         self.submit(f"Remember receipt {BOOKMARK}")
