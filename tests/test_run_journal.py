@@ -8,7 +8,7 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from anyio import CancelScope, create_task_group, wait_all_tasks_blocked
-from psycopg import AsyncConnection, sql
+from psycopg import AsyncConnection, OperationalError, sql
 from psycopg.conninfo import make_conninfo
 
 from common.durable_streams import DurableStreams
@@ -189,6 +189,186 @@ async def test_disconnected_subscriber_keeps_shared_postgres_connection_usable(
 
 
 @pytest.mark.asyncio
+async def test_text_bursts_preserve_first_token_and_approval_boundary(journal, monkeypatch):
+    key = ("alice", "burst")
+    run = await journal.submit(*key, "thread-burst", {})
+    first_received = asyncio.Event()
+    lines = [f'0:{{"type":"text","data":{{"content":"{i}"}}}}\n' for i in range(520)]
+    prompt = '0:{"type":"interrupt","data":{"message":"Continue?"}}\n'
+    batches = []
+    append_many = journal.append_many
+
+    async def track(owner, run_id, attempt, batch):
+        batches.append(len(batch))
+        return await append_many(owner, run_id, attempt, batch)
+
+    monkeypatch.setattr(journal, "append_many", track)
+
+    async def source(_):
+        yield lines[0]
+        await first_received.wait()
+        for line in lines[1:]:
+            yield line
+        yield prompt
+        assert (await journal.events_after(*key, len(lines) + 1)) == [(len(lines) + 2, prompt)]
+
+    streams = DurableStreams(journal, source)
+    try:
+        streams.schedule(run)
+        async with asyncio.timeout(15), aclosing(streams.subscribe(run)) as events:
+            assert "running" in await anext(events)
+            assert "id: 2\n" in await anext(events)
+            first_received.set()
+            rest = [frame async for frame in events]
+        assert "awaiting_approval" in rest[-1]
+        assert [int(f.splitlines()[0][4:]) for f in rest] == list(range(3, len(lines) + 4))
+        assert max(batches) > 1
+        expected = [run_status_line("running"), *lines, prompt, run_status_line("awaiting_approval")]
+        assert await journal.events_after(*key, 0) == list(enumerate(expected, 1))
+    finally:
+        await streams.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disconnect", [True, False])
+async def test_failed_writer_stops_a_stalled_source(journal, monkeypatch, disconnect):
+    key = ("alice", "stalled")
+    await journal.submit(*key, "thread-stalled", {})
+    run, attempt = await journal.claim_run(*key, running_line=run_status_line("running"))
+    stopped = asyncio.Event()
+
+    async def fail_write(*_):
+        if disconnect:
+            raise OperationalError("connection lost")
+        return None
+
+    async def source(_):
+        try:
+            yield '0:{"type":"text","data":{"content":"first"}}\n'
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(journal, "append_many", fail_write)
+    streams = DurableStreams(journal, source)
+    task = asyncio.create_task(streams._execute(run, attempt))
+    try:
+        done, _ = await asyncio.wait({task}, timeout=3)
+        assert task in done, "Writer failed but the stalled source was still running"
+        if disconnect:
+            with pytest.raises(OperationalError):
+                await task
+        else:
+            await task
+        assert stopped.is_set()
+        assert (await journal.get(*key)).status == "running"
+        assert await journal.events_after(*key, 0) == [(1, run_status_line("running"))]
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await streams.close()
+
+
+@pytest.mark.asyncio
+async def test_text_burst_is_replayable_on_source_failure(journal):
+    key = ("alice", "partial")
+    run = await journal.submit(*key, "thread-partial", {})
+    lines = [f'0:{{"type":"text","data":{{"content":"part {i}"}}}}\n' for i in range(20)]
+
+    async def source(_):
+        for line in lines:
+            yield line
+        raise ValueError("Source interrupted")
+
+    streams = DurableStreams(journal, source)
+    try:
+        streams.schedule(run)
+        async with asyncio.timeout(10):
+            frames = [frame async for frame in streams.subscribe(run)]
+        assert "failed" in frames[-1]
+        assert [line for _, line in await journal.events_after(*key, 1)] == [
+            *lines, run_status_line("failed")
+        ]
+    finally:
+        await streams.close()
+
+
+@pytest.mark.asyncio
+async def test_subscribers_replay_gaps_and_keep_commits_owner_scoped(journal, monkeypatch):
+    key = ("alice", "shared")
+    run = await journal.submit(*key, "alice-task", {})
+    attempt = await journal.claim(*key)
+    await journal.submit("bob", "shared", "bob-task", {})
+    other = await journal.claim("bob", "shared")
+    await journal.append(*key, attempt, run_status_line("running"))
+
+    async def source(_):
+        yield run_status_line("failed")
+
+    pages = []
+    read_page = journal.replay_page
+
+    async def track_page(owner, run_id, after):
+        pages.append(after)
+        return await read_page(owner, run_id, after)
+
+    monkeypatch.setattr(journal, "replay_page", track_page)
+    streams = DurableStreams(journal, source)
+    try:
+        async with aclosing(streams.subscribe(run)) as fast, aclosing(streams.subscribe(run)) as slow:
+            assert "id: 1\n" in await anext(fast)
+            assert "id: 1\n" in await anext(slow)
+            await journal.append("bob", "shared", other, '0:{"type":"text","data":"private"}')
+            assert await journal.append(*key, "stale", run_status_line("failed")) is None
+            for i in range(2, 5):
+                await journal.append(*key, attempt, f'0:{{"type":"text","data":"answer-{i}"}}')
+                frame = await anext(fast)
+                assert f"id: {i}\n" in frame and f"answer-{i}" in frame
+            assert pages == [0, 0]
+            assert "id: 2\n" in await anext(slow)
+            assert pages == [0, 0, 1]
+            assert await journal.finish(
+                *key, attempt, "completed", final_line=run_status_line("completed")
+            )
+            assert [f.splitlines()[0] async for f in slow] == ["id: 3", "id: 4", "id: 5"]
+            assert [f.splitlines()[0] async for f in fast] == ["id: 5"]
+        assert not journal._subscribers
+    finally:
+        await streams.close()
+
+
+@pytest.mark.asyncio
+async def test_remote_writer_and_large_terminal_replay(journal, journal_dsn):
+    key = ("alice", "remote")
+    run = await journal.submit(*key, "remote-task", {})
+    attempt = await journal.claim(*key)
+    await journal.append(*key, attempt, run_status_line("running"))
+
+    async def source(_):
+        yield run_status_line("failed")
+
+    writer = RunJournal(journal_dsn)
+    await writer.setup()
+    streams = DurableStreams(journal, source)
+    try:
+        async with asyncio.timeout(15), aclosing(streams.subscribe(run)) as live:
+            assert "id: 1\n" in await anext(live)
+            for i in range(129):
+                await writer.append(*key, attempt, f'0:{{"type":"text","data":"line-{i}"}}')
+            assert await writer.finish(
+                *key, attempt, "completed", final_line=run_status_line("completed")
+            )
+            frames = [frame async for frame in live]
+            assert [int(f.splitlines()[0][4:]) for f in frames] == list(range(2, 132))
+            assert "completed" in frames[-1]
+            assert [f async for f in streams.subscribe(run, 128)] == frames[-3:]
+            assert [f async for f in streams.subscribe(run, 131)] == []
+    finally:
+        await streams.close()
+        await writer.close()
+
+
+@pytest.mark.asyncio
 async def test_submit_keeps_first_payload_and_scopes_run_ids_by_owner(journal):
     alice = await journal.submit("alice", "request", "thread-a", {"query": "first"})
     duplicate = await journal.submit("alice", "request", "new-thread", {"query": "retry"})
@@ -268,6 +448,14 @@ async def test_requeue_is_a_single_transition_and_preserves_approval_for_recover
     assert run.status == "queued"
     assert run.thread_id == "thread-a"
     assert run.payload == {"query": "first", "approval": "approved"}
+    line = run_status_line("running")
+    current, resumed = await journal.claim_run("alice", "request", running_line=line)
+    assert current.payload == run.payload
+    assert current.status == "running" and current.event_seq == 1
+    assert await journal.claim_run("alice", "request", running_line=line) is None
+    assert await journal.append_many("alice", "request", attempt, ("stale", "events")) is None
+    assert await journal.append_many("alice", "request", resumed, ("a", "b")) == 3
+    assert await journal.events_after("alice", "request", 0) == [(1, line), (2, "a"), (3, "b")]
 
 
 @pytest.mark.asyncio
@@ -305,6 +493,7 @@ async def test_cancel_is_owner_scoped_and_persists_worker_intent(journal):
     assert await journal.request_cancel("alice", "running")
     run = await journal.get("alice", "running")
     assert run.status == "running" and run.cancel_requested
+    assert not await journal.renew("alice", "running", attempt)
     assert not await journal.finish("alice", "running", attempt, "completed")
     assert await journal.finish("alice", "running", attempt, "cancelled", final_line="cancelled")
     assert await journal.events_after("alice", "running", 0) == [(1, "cancelled")]

@@ -2,8 +2,8 @@
 
 import asyncio
 import os
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -17,6 +17,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 _RUN_FIELDS = "owner, run_id, thread_id, payload, status, cancel_requested, event_seq"
+_Update = tuple[int, tuple[str, ...]] | None
 _RUNNABLE = """status IN ('queued', 'running')
     AND (status = 'queued' OR lease_until <= clock_timestamp())"""
 _ACTIVE_ATTEMPT = """owner = %(owner)s AND run_id = %(run_id)s AND attempt = %(attempt)s
@@ -56,6 +57,7 @@ class RunJournal:
         self._dsn = dsn
         self._lease_seconds = lease_seconds
         self._pool: AsyncConnectionPool[AsyncConnection[DictRow]] | None = None
+        self._subscribers: dict[tuple[str, str], set[asyncio.Queue[_Update]]] = {}
 
     async def setup(self) -> None:
         if self._pool is not None:
@@ -109,6 +111,9 @@ class RunJournal:
                     CREATE INDEX IF NOT EXISTS weaver_runs_workspace
                         ON weaver_runs (owner, (payload->>'workspace_id'), created_at DESC)
                         WHERE payload ? 'project_task';
+                    CREATE INDEX IF NOT EXISTS weaver_runs_conversation
+                        ON weaver_runs (owner, (payload->'request'->>'conversation_id'), created_at DESC)
+                        WHERE status = 'completed' AND payload->'request'->>'conversation_id' IS NOT NULL;
                     CREATE TABLE IF NOT EXISTS weaver_run_events (
                         owner TEXT NOT NULL,
                         run_id TEXT NOT NULL,
@@ -360,20 +365,48 @@ class RunJournal:
             return [RunRecord(**row) for row in await cursor.fetchall()]
 
     async def claim(self, owner: str, run_id: str) -> str | None:
+        claimed = await self.claim_run(owner, run_id)
+        return claimed[1] if claimed else None
+
+    async def claim_run(
+        self, owner: str, run_id: str, *, running_line: str | None = None
+    ) -> tuple[RunRecord, str] | None:
+        """Claim the current payload and optionally open its replay in one commit."""
         attempt = uuid4().hex
         async with self._query(
-            f"""UPDATE weaver_runs SET status = 'running', attempt = %s,
-                lease_until = clock_timestamp() + %s * interval '1 second'
-                WHERE owner = %s AND run_id = %s AND {_RUNNABLE}""",
-            (attempt, self._lease_seconds, owner, run_id),
+            f"""WITH claimed AS (
+                    UPDATE weaver_runs SET status = 'running', attempt = %(attempt)s,
+                        lease_until = clock_timestamp() + %(lease)s * interval '1 second',
+                        event_seq = event_seq + (NOT cancel_requested AND %(line)s::text IS NOT NULL)::int
+                    WHERE owner = %(owner)s AND run_id = %(run_id)s AND {_RUNNABLE}
+                    RETURNING {_RUN_FIELDS}
+                ), started AS (
+                    INSERT INTO weaver_run_events (owner, run_id, seq, raw_line)
+                    SELECT owner, run_id, event_seq, %(line)s FROM claimed
+                    WHERE NOT cancel_requested AND %(line)s::text IS NOT NULL
+                )
+                SELECT * FROM claimed""",
+            {
+                "owner": owner,
+                "run_id": run_id,
+                "attempt": attempt,
+                "lease": self._lease_seconds,
+                "line": running_line,
+            },
         ) as cursor:
-            return attempt if cursor.rowcount else None
+            row = await cursor.fetchone()
+        if row is None:
+            return None
+        record = RunRecord(**row)
+        if running_line is not None and not record.cancel_requested:
+            self._publish(owner, run_id, (record.event_seq, (running_line,)))
+        return record, attempt
 
     async def renew(self, owner: str, run_id: str, attempt: str) -> bool:
         async with self._query(
             f"""UPDATE weaver_runs
                 SET lease_until = clock_timestamp() + %(lease_seconds)s * interval '1 second'
-                WHERE {_ACTIVE_ATTEMPT}""",
+                WHERE {_ACTIVE_ATTEMPT} AND NOT cancel_requested""",
             {
                 "owner": owner,
                 "run_id": run_id,
@@ -382,6 +415,26 @@ class RunJournal:
             },
         ) as cursor:
             return cursor.rowcount > 0
+
+    @contextmanager
+    def subscribe(self, owner: str, run_id: str) -> Iterator[asyncio.Queue[_Update]]:
+        """Watch local commits. A missing sequence always falls back to the journal."""
+        key = owner, run_id
+        updates: asyncio.Queue[_Update] = asyncio.Queue(maxsize=1)
+        clients = self._subscribers.setdefault(key, set())
+        clients.add(updates)
+        try:
+            yield updates
+        finally:
+            clients.remove(updates)
+            if not clients:
+                del self._subscribers[key]
+
+    def _publish(self, owner: str, run_id: str, update: _Update = None) -> None:
+        for updates in self._subscribers.get((owner, run_id), ()):
+            if updates.full():
+                updates.get_nowait()
+            updates.put_nowait(update)
 
     async def append(
         self, owner: str, run_id: str, attempt: str, raw_legacy_line: str
@@ -396,7 +449,59 @@ class RunJournal:
             {"owner": owner, "run_id": run_id, "attempt": attempt, "line": raw_legacy_line},
         ) as cursor:
             row = await cursor.fetchone()
-            return row["seq"] if row is not None else None
+        if row is None:
+            return None
+        self._publish(owner, run_id, (row["seq"], (raw_legacy_line,)))
+        return row["seq"]
+
+    async def append_many(
+        self, owner: str, run_id: str, attempt: str, lines: tuple[str, ...]
+    ) -> int | None:
+        """Commit a contiguous range in one statement and return its final sequence."""
+        if not lines:
+            raise ValueError("An event batch cannot be empty")
+        if len(lines) == 1:
+            return await self.append(owner, run_id, attempt, lines[0])
+        async with self._query(
+            f"""WITH reserved AS (
+                    UPDATE weaver_runs SET event_seq = event_seq + %(count)s
+                    WHERE {_ACTIVE_ATTEMPT} RETURNING owner, run_id, event_seq
+                ), inserted AS (
+                    INSERT INTO weaver_run_events (owner, run_id, seq, raw_line)
+                    SELECT owner, run_id, event_seq - %(count)s + position, line
+                    FROM reserved CROSS JOIN
+                        unnest(%(lines)s::text[]) WITH ORDINALITY AS batch(line, position)
+                )
+                SELECT event_seq FROM reserved""",
+            {"owner": owner, "run_id": run_id, "attempt": attempt,
+             "count": len(lines), "lines": list(lines)},
+        ) as cursor:
+            row = await cursor.fetchone()
+        if row is None:
+            return None
+        last = row["event_seq"]
+        self._publish(owner, run_id, (last - len(lines) + 1, lines))
+        return last
+
+    async def replay_page(
+        self, owner: str, run_id: str, after: int
+    ) -> tuple[str, int, list[tuple[int, str]]]:
+        """Read a consistent status and event page without loading the request payload."""
+        async with self._query(
+            """SELECT r.status, r.event_seq, e.seq, e.raw_line
+                FROM weaver_runs r LEFT JOIN LATERAL (
+                    SELECT seq, raw_line FROM weaver_run_events
+                    WHERE owner=r.owner AND run_id=r.run_id AND seq > %s
+                    ORDER BY seq LIMIT 128
+                ) e ON TRUE
+                WHERE r.owner=%s AND r.run_id=%s ORDER BY e.seq""",
+            (after, owner, run_id),
+        ) as cursor:
+            rows = await cursor.fetchall()
+        if not rows:
+            return "missing", 0, []
+        events = [(row["seq"], row["raw_line"]) for row in rows if row["seq"] is not None]
+        return rows[0]["status"], rows[0]["event_seq"], events
 
     async def events_after(self, owner: str, run_id: str, after: int) -> list[tuple[int, str]]:
         async with self._query(
@@ -444,7 +549,10 @@ class RunJournal:
                 "artifact": artifact_line,
             },
         ) as cursor:
-            return await cursor.fetchone() is not None
+            finished = await cursor.fetchone() is not None
+        if finished:
+            self._publish(owner, run_id)
+        return finished
 
     async def requeue(
         self,
@@ -483,4 +591,7 @@ class RunJournal:
                 SELECT 1 FROM updated""",
             {"owner": owner, "run_id": run_id, "line": final_line},
         ) as cursor:
-            return await cursor.fetchone() is not None
+            changed = await cursor.fetchone() is not None
+        if changed:
+            self._publish(owner, run_id)
+        return changed
