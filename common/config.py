@@ -181,6 +181,7 @@ class Settings(BaseSettings):
     bing_api_key: str = ""
     brave_api_key: str = ""
     exa_api_key: str = ""
+    keenable_api_key: str = ""
     firecrawl_api_key: str = ""
     google_search_api_key: str = ""  # Google Custom Search API key
     google_search_engine_id: str = ""  # Google Custom Search Engine ID (cx)
