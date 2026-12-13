@@ -21,6 +21,7 @@ from scripts.web_e2e import (
 
 class ChatBenchmark(ChatBrowserTests):
     baseline: Path
+    trace_enabled = False
 
     def measure(self, origin):
         # route_request uses self.origin to allow only the current local build.

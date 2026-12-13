@@ -96,6 +96,11 @@ class ProjectSource(BaseModel):
     release_tag: str | None = None
 
 
+class ProjectDeliverableReference(BaseModel):
+    task_id: str
+    title: str
+
+
 class ProjectDeliverable(BaseModel):
     id: str
     task_id: str
@@ -104,6 +109,7 @@ class ProjectDeliverable(BaseModel):
     sources: list[ProjectSource]
     workflow: Workflow
     based_on: str | None
+    original: ProjectDeliverableReference | None = None
     created_at: datetime
 
 
@@ -210,11 +216,15 @@ async def project_task_source(record: RunRecord) -> AsyncIterator[str]:
             prior=saved["prior"],
         ):
             if kind == "deliverable":
+                prior = saved["prior"]
                 artifact = ProjectDeliverable(
                     id=_artifact_id(record.thread_id),
                     task_id=task["request_id"],
                     workflow=task["workflow"],
                     based_on=task["artifact_id"],
+                    original=ProjectDeliverableReference(
+                        task_id=prior["task_id"], title=prior["title"]
+                    ) if prior else None,
                     created_at=datetime.now(UTC),
                     **data,
                 )

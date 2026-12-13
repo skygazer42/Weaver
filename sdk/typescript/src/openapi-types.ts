@@ -2367,6 +2367,7 @@ export interface components {
             created_at: string;
             /** Id */
             id: string;
+            original?: components["schemas"]["ProjectDeliverableReference"] | null;
             /** Sources */
             sources: components["schemas"]["ProjectSource"][];
             /** Task Id */
@@ -2378,6 +2379,13 @@ export interface components {
              * @enum {string}
              */
             workflow: "requirements-spec" | "release-brief";
+        };
+        /** ProjectDeliverableReference */
+        ProjectDeliverableReference: {
+            /** Task Id */
+            task_id: string;
+            /** Title */
+            title: string;
         };
         /** ProjectSchedule */
         ProjectSchedule: {

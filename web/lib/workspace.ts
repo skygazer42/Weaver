@@ -68,6 +68,7 @@ export interface WorkspaceDeliverable {
   sources: { id: string; title: string; kind: string; snippet: string; url?: string | null; release_tag?: string | null }[]
   workflow: ProjectWorkflow
   based_on?: string | null
+  original?: { task_id: string; title: string } | null
   created_at: string
 }
 

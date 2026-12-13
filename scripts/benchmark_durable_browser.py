@@ -27,7 +27,7 @@ CHUNKS = [f"region {i} " for i in range(512)]
 AUTH = {"Authorization": "Bearer benchmark-fixture", "X-Weaver-User": "bench"}
 
 
-def serve(port: int):
+def serve(port: int, interval_ms: int):
     import uvicorn
 
     import main
@@ -41,7 +41,13 @@ def serve(port: int):
     async def source(prompt, **_):
         if prompt != PROMPT:
             raise ValueError("Unexpected benchmark request")
-        for chunk in CHUNKS:
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        for index, chunk in enumerate(CHUNKS):
+            # Use a fixed schedule. A slow consumer can catch up with buffered tokens.
+            remaining = start + index * interval_ms / 1000 - loop.time()
+            if remaining > 0:
+                await asyncio.sleep(remaining)
             yield "0:" + json.dumps({"type": "text", "data": {"content": chunk}}) + "\n"
         yield '0:{"type":"done","data":{}}\n'
 
@@ -61,7 +67,7 @@ def serve(port: int):
 
 
 @contextmanager
-def backend(code, log):
+def backend(code, log, interval_ms):
     dsn = os.environ["WEAVER_TEST_POSTGRES_DSN"]
     schema = "durable_browser_" + uuid4().hex
     port = free_port()
@@ -71,7 +77,10 @@ def backend(code, log):
             scoped = make_conninfo(dsn, options=f"-c search_path={schema}")
             with log.open("w", encoding="utf-8") as output:
                 app = subprocess.Popen(
-                    [sys.executable, "-m", "scripts.benchmark_durable_browser", "--serve", str(port)],
+                    [
+                        sys.executable, "-m", "scripts.benchmark_durable_browser",
+                        "--serve", str(port), "--interval-ms", str(interval_ms),
+                    ],
                     env={
                         **os.environ,
                         "WEAVER_DATA_DIR": data,
@@ -85,7 +94,7 @@ def backend(code, log):
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
             try:
-                wait_until_listening(app, port, log)
+                wait_until_listening(app, port, log, service="FastAPI", timeout=180)
                 with psycopg.connect(scoped, autocommit=True) as reader:
                     yield port, reader
             finally:
@@ -96,6 +105,7 @@ def backend(code, log):
 
 class DurableBenchmark(ChatBenchmark):
     old_backend: Path
+    interval_ms: int = 0
 
     def route_request(self, route):
         url = urlsplit(route.request.url)
@@ -121,6 +131,12 @@ class DurableBenchmark(ChatBenchmark):
             const observer = new MutationObserver(() => {
               const text = document.querySelector('[data-testid="virtuoso-item-list"]')?.textContent
               const status = document.querySelector('[aria-label="Run status"]')?.textContent
+              if (text?.includes('region 0') && !window.firstScheduled) {
+                window.firstScheduled = true
+                requestAnimationFrame(() => requestAnimationFrame(() => {
+                  window.firstText = performance.now() - window.started
+                }))
+              }
               if (text?.includes('region 511') && status === 'Completed') {
                 observer.disconnect()
                 requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -131,9 +147,22 @@ class DurableBenchmark(ChatBenchmark):
             observer.observe(document.body, {subtree: true, childList: true, characterData: true})
         }""")
         self.input.press("Enter")
-        expect(self.status).to_have_text("Completed", timeout=60_000)
+        try:
+            expect(self.status).to_have_text(
+                "Completed", timeout=180_000 + self.interval_ms * len(CHUNKS)
+            )
+        except AssertionError:
+            progress = db.execute(
+                "SELECT status, event_seq FROM weaver_runs WHERE owner=%s AND run_id=%s",
+                (AUTH["X-Weaver-User"], self.run_id),
+            ).fetchone()
+            shown = page.get_by_test_id("virtuoso-item-list").text_content() or ""
+            print(f"Database progress {progress}, displayed chunks {shown.count('region ')}", flush=True)
+            raise
         page.wait_for_function("window.finished > 0")
-        elapsed = page.evaluate("window.finished")
+        elapsed = page.evaluate("[window.firstText, window.finished]")
+        self.assertGreater(elapsed[0], 0)
+        self.assertLessEqual(elapsed[0], elapsed[1])
         answer = "".join(CHUNKS).strip()
         expect(page.get_by_test_id("virtuoso-item-list")).to_contain_text(answer)
         rows = db.execute(
@@ -158,27 +187,34 @@ class DurableBenchmark(ChatBenchmark):
         new = self.origin
         current = Path(__file__).resolve().parents[1]
         with (
-            backend(self.old_backend, self.output / "old-api.log") as before,
-            backend(current, self.output / "new-api.log") as after,
+            backend(self.old_backend, self.output / "old-api.log", self.interval_ms) as before,
+            backend(current, self.output / "new-api.log", self.interval_ms) as after,
         ):
             times = {"before": [], "after": []}
             for i in range(6):
                 for label, origin, api in (("before", old, before), ("after", new, after)):
                     elapsed = self.measure_turn(origin, *api)
+                    print(f"round {i} {label}: first {elapsed[0]:.1f} ms, complete {elapsed[1]:.1f} ms", flush=True)
                     if i:
                         times[label].append(elapsed)
-            for label, values in times.items():
-                print(f"{label} ms: median {median(values):.1f}, range {min(values):.1f}..{max(values):.1f}")
+            print(f"{len(CHUNKS)} chunks at {self.interval_ms} ms intervals")
+            for label, samples in times.items():
+                for metric, values in zip(("first", "complete"), zip(*samples, strict=True), strict=True):
+                    print(f"{label} {metric} ms: median {median(values):.1f}, range {min(values):.1f}..{max(values):.1f}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path, nargs="?")
     parser.add_argument("--serve", type=int)
+    parser.add_argument("--interval-ms", type=int, default=0, help="Delay between generated chunks")
     args = parser.parse_args()
+    if args.interval_ms < 0:
+        parser.error("The interval must be non-negative")
     if args.serve:
-        serve(args.serve)
+        serve(args.serve, args.interval_ms)
     elif args.baseline:
+        DurableBenchmark.interval_ms = args.interval_ms
         DurableBenchmark.baseline = args.baseline.resolve()
         DurableBenchmark.old_backend = DurableBenchmark.baseline / "backend"
         suite = unittest.TestSuite([DurableBenchmark("compare")])

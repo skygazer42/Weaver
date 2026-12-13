@@ -355,13 +355,25 @@ def drive_workflows(page, draft_started, release_draft):
     page.get_by_role("button", name="Draft the monthly export spec.", exact=False).click()
     page.get_by_role("button", name="Revise", exact=True).click()
     page.get_by_label("Task prompt", exact=True).fill("Tighten the acceptance criteria.")
+    reports = []
+
+    def record_report(request):
+        path = urlsplit(request.url).path
+        if request.method == "GET" and "/deliverables/" in path:
+            reports.append(path)
+
+    page.on("request", record_report)
     page.get_by_role("button", name="Run task", exact=True).click()
     expect(
         page.get_by_role("heading", name="Revised monthly export specification", exact=True)
     ).to_be_visible(timeout=15_000)
-    expect(
-        page.get_by_role("button", name="Monthly export specification", exact=True)
-    ).to_be_visible()
+    original = page.get_by_role("button", name="Monthly export specification", exact=True)
+    expect(original).to_be_visible()
+    assert len(reports) == 1, reports
+    original.click()
+    expect(page.get_by_role("heading", name="Monthly export specification", exact=True)).to_be_visible()
+    page.remove_listener("request", record_report)
+    assert len(reports) == 2 and reports[0] != reports[1], reports
 
 
 def drive_project_chat(page):

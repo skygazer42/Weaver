@@ -3,19 +3,20 @@
 import { useWorkspaceCopy } from './copy'
 
 import { useEffect, useState } from 'react'
-import { Download, Loader2, Pencil, RotateCw } from 'lucide-react'
+import { Download, History, Loader2, Pencil, RotateCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { getArtifactDownloadUrl } from '@/lib/api'
 import { useI18n } from '@/lib/i18n/i18n-context'
 import { workspaceRequest, type WorkspaceDeliverable } from '@/lib/workspace'
 import { WorkspaceMarkdown } from './workspace-artifacts'
 
-function useReport(url: string, id: string) {
+function useReport(url: string, id: string | null) {
   const [report, setReport] = useState<WorkspaceDeliverable>()
   const [error, setError] = useState<string>()
   const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
+    if (!id) return
     const controller = new AbortController()
     const { signal } = controller
     workspaceRequest(`${url}/deliverables/${encodeURIComponent(id)}`, { signal, cache: 'no-store' })
@@ -37,20 +38,23 @@ function useReport(url: string, id: string) {
   return { report, error, retry }
 }
 
-function OriginalReport({ url, id, onSelect }: {
+function OriginalReport({ url, id, reference, onSelect }: {
   url: string
   id: string
+  reference: WorkspaceDeliverable['original']
   onSelect: (taskId: string) => void
 }) {
   const copy = useWorkspaceCopy()
   const { t } = useI18n()
-  const { report, error, retry } = useReport(url, id)
+  // Older revisions only store the artifact ID.
+  const { report, error, retry } = useReport(url, reference ? null : id)
+  const original = reference ?? report
   return (
-    <p className="break-words text-sm text-muted-foreground">
-      {copy.revisedFrom}{' '}
-      {report ? (
-        <button type="button" className="text-left text-primary underline underline-offset-2"
-          onClick={() => onSelect(report.task_id)}>{report.title}</button>
+    <p className="flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground">
+      <span className="inline-flex items-center gap-1"><History className="size-4" aria-hidden="true" />{copy.revisedFrom}</span>
+      {original ? (
+        <button type="button" className="min-h-9 min-w-0 rounded-sm text-left text-primary underline underline-offset-2 [overflow-wrap:anywhere] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={() => onSelect(original.task_id)}>{original.title}</button>
       ) : error ? (
         <Button variant="outline" size="sm" onClick={retry}><RotateCw className="size-4" />{t('mcpRetry')}</Button>
       ) : copy.loadingReport}
@@ -94,7 +98,9 @@ export function ProjectReport({ url, artifactId, submitting, onRevise, onSelect 
           </Button>
         </div>
       </div>
-      {report.based_on && <OriginalReport key={report.based_on} url={url} id={report.based_on} onSelect={onSelect} />}
+      {report.based_on && (
+        <OriginalReport url={url} id={report.based_on} reference={report.original} onSelect={onSelect} />
+      )}
       <WorkspaceMarkdown content={report.content.replace(/^# [^\r\n]+\r?\n/, '')} />
       {report.sources.length > 0 && (
         <section aria-labelledby="project-sources-heading" className="space-y-2 border-t border-border pt-5">

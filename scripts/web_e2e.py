@@ -231,15 +231,17 @@ def free_port():
         return listener.getsockname()[1]
 
 
-def wait_until_listening(app, port, log):
-    deadline = time.monotonic() + 30
+def wait_until_listening(app, port, log, *, service="Next.js", timeout=30):
+    deadline = time.monotonic() + timeout
     while app.poll() is None and time.monotonic() < deadline:
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=0.25):
                 return
         except OSError:
             time.sleep(0.1)
-    raise RuntimeError(f"Next.js did not start. See {log}")
+    code = app.poll()
+    reason = f"exited with code {code}" if code is not None else f"timed out after {timeout}s"
+    raise RuntimeError(f"{service} startup {reason}. See {log}")
 
 
 def stop_app(app):
@@ -255,6 +257,8 @@ def stop_app(app):
 
 
 class ChatBrowserTests(unittest.TestCase):
+    trace_enabled = True
+
     @classmethod
     def setUpClass(cls):
         if not (WEB / ".next" / "BUILD_ID").is_file():
@@ -309,8 +313,9 @@ class ChatBrowserTests(unittest.TestCase):
         self.addCleanup(self.context.close)
         self.context.route("**/*", self.route_request)
         self.context.route_web_socket("**/api/browser/**", lambda socket: socket.close())
-        self.context.tracing.start(screenshots=True, snapshots=True)
-        self.addCleanup(self.stop_trace)
+        if self.trace_enabled:
+            self.context.tracing.start(screenshots=True, snapshots=True)
+            self.addCleanup(self.stop_trace)
         self.page = self.context.new_page()
         self.page.goto(self.origin, wait_until="domcontentloaded")
         expect(self.page.get_by_text("No recent chats", exact=True)).to_be_visible()
@@ -601,13 +606,16 @@ class ChatBrowserTests(unittest.TestCase):
             elif suffix.startswith("/deliverables/"):
                 artifact_id = suffix.rsplit("/", 1)[1]
                 index = int(artifact_id[-12:], 16)
-                if index == 29 and calls.count(suffix) == 1:
+                if index in (28, 29) and calls.count(suffix) == 1:
                     status, data = 503, {"detail": "Report unavailable"}
                 else:
                     data = {
                         "id": artifact_id, "task_id": tasks[index]["id"],
                         "title": f"Report {index}", "content": f"Findings {index}", "sources": [],
                     }
+                    if index == 29:
+                        # Old revisions have no inline title or task ID for the original report.
+                        data["based_on"] = tasks[28]["artifact_id"]
             else:
                 status, data = 404, {}
             route.fulfill(status=status, json=data, headers={"Access-Control-Allow-Origin": "*"})
@@ -625,6 +633,9 @@ class ChatBrowserTests(unittest.TestCase):
         expect(page.get_by_text("Findings 0")).to_have_count(0)
         page.get_by_role("button", name="Retry", exact=True).click()
         expect(page.get_by_text("Findings 29")).to_be_visible()
+        page.get_by_role("button", name="Retry", exact=True).click()
+        expect(page.get_by_role("button", name="Report 28", exact=True)).to_be_visible()
+        expect(page.get_by_text("Findings 29")).to_be_visible()
         page.get_by_role("button", name="Task history", exact=True).click()
         with page.expect_response("**/tasks"):
             page.get_by_role("button", name="Refresh tasks").click()
@@ -634,7 +645,7 @@ class ChatBrowserTests(unittest.TestCase):
         expect(page.get_by_text("Findings 29")).to_be_visible()
         self.assertEqual(
             [s for s in calls if s.startswith("/deliverables")],
-            [f"/deliverables/{tasks[i]['artifact_id']}" for i in (0, 29, 29)],
+            [f"/deliverables/{tasks[i]['artifact_id']}" for i in (0, 29, 29, 28, 28)],
         )
         self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
         page.set_viewport_size({"width": 320, "height": 700})

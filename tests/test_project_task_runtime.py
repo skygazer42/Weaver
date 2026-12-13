@@ -150,6 +150,8 @@ def test_project_task_replay_revision_and_ownership(monkeypatch, tmp_path):
             assert "Project specification" in calls[-1]
             revised, original = (await client.get(path + "/deliverables")).json()
             assert revised["based_on"] == original["id"] == artifact["id"]
+            assert revised["original"] == {"task_id": task_id, "title": original["title"]}
+            assert original.get("original") is None
             assert (await client.get(path + f"/deliverables/{revised['id']}")).json() == revised
             assert (await client.get(path + detail)).json() == original
 
