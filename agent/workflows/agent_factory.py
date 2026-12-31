@@ -171,6 +171,8 @@ def _build_middlewares() -> List:
             # Crawling helpers (network fetch)
             "crawl_url": True,
             "crawl_urls": True,
+            # Writes to any file the server process can write, .env included
+            "str_replace": True,
         }
         mws.append(
             HumanInTheLoopMiddleware(
